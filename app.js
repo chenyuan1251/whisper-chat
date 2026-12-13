@@ -495,27 +495,28 @@ function urlBase64ToUint8Array(base64String) {
 
 async function refreshPushStatusUI() {
   if (els.toggleSoundBtn) {
-    els.toggleSoundBtn.textContent = `🐦 喜鹊提示音：${state.prefs.soundEnabled ? '开' : '关'}`;
+    els.toggleSoundBtn.textContent = state.prefs.soundEnabled ? '已开启' : '已关闭';
+    els.toggleSoundBtn.classList.toggle('primary', state.prefs.soundEnabled);
   }
 
-  let statusText = '锁屏推送：未开启';
+  let statusText = '未开启';
   let active = false;
 
   if (!('Notification' in window) || !('serviceWorker' in navigator)) {
     statusText = isIOSDevice() && !isStandalonePWA()
-      ? '请先在 Safari 点「分享 → 添加到主屏幕」后开启'
-      : '当前浏览器暂不支持锁屏推送';
+      ? '请先添加到主屏幕后开启'
+      : '当前浏览器不支持';
   } else if (Notification.permission === 'denied') {
-    statusText = '锁屏推送：已被系统拒绝（请在手机设置中允许通知）';
+    statusText = '系统已拒绝（请在设置允许）';
   } else if ('PushManager' in window) {
     try {
       const reg = await navigator.serviceWorker.ready;
       const sub = await reg.pushManager.getSubscription();
       if (sub) {
         active = true;
-        statusText = '锁屏推送：已开启 ✓';
+        statusText = '已开启 ✓';
       } else if (Notification.permission === 'granted') {
-        statusText = '通知权限已允许，点击下方绑定推送';
+        statusText = '待绑定订阅';
       }
     } catch {
       // ignore
@@ -525,7 +526,8 @@ async function refreshPushStatusUI() {
   state.pushSubscribed = active;
   if (els.pushStatusPill) els.pushStatusPill.textContent = statusText;
   if (els.enablePushBtn) {
-    els.enablePushBtn.textContent = active ? '重新同步推送订阅' : '开启锁屏推送';
+    els.enablePushBtn.textContent = active ? '已开启' : '开启';
+    els.enablePushBtn.classList.toggle('primary', !active);
   }
   if (els.pushBellBtn) {
     els.pushBellBtn.classList.toggle('push-active', active);

@@ -198,16 +198,23 @@
         </div>
 
         <div class="modal-body">
-          <div class="settings-section">
-            <h4>我的头像与昵称</h4>
-            <div class="avatar-editor-row">
-              <div id="settings-avatar-preview" class="avatar-preview-lg">🌷</div>
-              <label class="upload-avatar-btn" for="settings-avatar-file">
-                📷 换自己的照片
-                <input id="settings-avatar-file" type="file" accept="image/*" class="hidden" />
-              </label>
+          <!-- 个人资料卡片 -->
+          <div class="settings-card">
+            <div class="settings-card-title">我的资料</div>
+            <div class="profile-compact-row">
+              <div id="settings-avatar-preview" class="avatar-preview-md">🌷</div>
+              <div class="profile-compact-fields">
+                <input id="settings-nickname-input" class="compact-input" type="text" maxlength="16" placeholder="输入新昵称" />
+                <div class="compact-actions">
+                  <label class="chip-btn" for="settings-avatar-file">
+                    📷 换照片
+                    <input id="settings-avatar-file" type="file" accept="image/*" class="hidden" />
+                  </label>
+                  <button type="button" id="save-profile-btn" class="chip-btn primary">保存</button>
+                </div>
+              </div>
             </div>
-            <div id="settings-avatar-picker" class="avatar-picker" style="margin-top: 8px;">
+            <div id="settings-avatar-picker" class="avatar-picker compact-picker">
               <button type="button" class="avatar-option" data-avatar="🌷">🌷</button>
               <button type="button" class="avatar-option" data-avatar="🧸">🧸</button>
               <button type="button" class="avatar-option" data-avatar="🌙">🌙</button>
@@ -215,64 +222,78 @@
               <button type="button" class="avatar-option" data-avatar="🐱">🐱</button>
               <button type="button" class="avatar-option" data-avatar="🐶">🐶</button>
             </div>
-            <div class="field-group" style="margin-top: 10px;">
-              <label for="settings-nickname-input">我的昵称</label>
-              <input id="settings-nickname-input" type="text" maxlength="16" placeholder="输入新昵称" />
+          </div>
+
+          <!-- 提醒与房间卡片 -->
+          <div class="settings-card">
+            <div class="settings-card-title">提醒与房间</div>
+
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-label">🔒 锁屏加密提醒</span>
+                <span class="settings-row-sub" id="push-status-pill">未开启</span>
+              </div>
+              <button type="button" id="enable-push-btn" class="chip-btn primary">开启</button>
             </div>
-            <div class="settings-btn-row">
-              <button type="button" id="save-profile-btn" class="primary-btn small">保存头像和昵称</button>
+
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-label">🐦 喜鹊新消息提示音</span>
+                <span class="settings-row-sub">打开小窝聊天时响起</span>
+              </div>
+              <button type="button" id="toggle-sound-btn" class="chip-btn">已开启</button>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-label">当前房间</span>
+                <span class="settings-row-sub" id="current-session-info">未登录</span>
+              </div>
+              <button type="button" id="copy-invite-btn" class="chip-btn">复制链接</button>
             </div>
           </div>
 
-          <div class="settings-section">
-            <h4>当前身份与房间</h4>
-            <div class="info-pill" id="current-session-info">未登录</div>
-            <div class="settings-btn-row">
-              <button type="button" id="copy-invite-btn" class="secondary-btn">复制邀请链接</button>
-              <button type="button" id="switch-account-btn" class="secondary-btn">临时退出聊天框</button>
+          <!-- 快捷操作 -->
+          <div class="settings-card">
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-label">临时退出小窝</span>
+                <span class="settings-row-sub">隐藏聊天框，保留全部记录</span>
+              </div>
+              <button type="button" id="switch-account-btn" class="chip-btn">退出</button>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-label">清理本地缓存</span>
+                <span class="settings-row-sub">仅清本机，云端记录仍在</span>
+              </div>
+              <button type="button" id="clear-local-msgs-btn" class="chip-btn danger">清空</button>
             </div>
           </div>
 
-          <div class="settings-section">
-            <h4>锁屏推送与提示音</h4>
-            <div class="info-pill" id="push-status-pill">锁屏推送：未开启</div>
-            <p class="section-desc">
-              iPhone 需先在 Safari 点「分享 → 添加到主屏幕」后，从桌面图标打开再点开启，即可在锁屏时收到新消息弹窗。
-            </p>
-            <div class="settings-btn-row">
-              <button type="button" id="enable-push-btn" class="primary-btn small">开启锁屏推送</button>
-              <button type="button" id="toggle-sound-btn" class="secondary-btn">🐦 喜鹊提示音：开</button>
+          <!-- 折叠的高级云端配置 -->
+          <details class="advanced-details">
+            <summary>高级：云端同步配置（已自动连接）</summary>
+            <div class="advanced-body">
+              <div class="field-group">
+                <label for="supabase-url-input">Supabase Project URL</label>
+                <input id="supabase-url-input" class="compact-input" type="url" placeholder="https://xxxx.supabase.co" />
+              </div>
+              <div class="field-group">
+                <label for="supabase-key-input">Supabase Anon Public Key</label>
+                <input id="supabase-key-input" class="compact-input" type="password" placeholder="eyJhbGciOi..." />
+              </div>
+              <div class="field-group">
+                <label for="vapid-key-input">锁屏推送公钥（VAPID Public Key）</label>
+                <input id="vapid-key-input" class="compact-input" type="text" placeholder="BEl62iUYgUivxIkv..." />
+              </div>
+              <div class="compact-actions" style="margin-top: 8px;">
+                <button type="button" id="save-cloud-btn" class="chip-btn primary">保存配置</button>
+                <button type="button" id="clear-cloud-btn" class="chip-btn">切回本地模式</button>
+              </div>
             </div>
-          </div>
-
-          <div class="settings-section">
-            <h4>云端实时同步（跨手机互聊）</h4>
-            <p class="section-desc">
-              不填时为<strong>本地体验模式</strong>（同浏览器开两个标签页即可模拟双人互聊）。
-              填入免费的 Supabase 配置后，两台 iPhone 即可跨网络实时互发文字、图片、语音条和锁屏通知。
-            </p>
-            <div class="field-group">
-              <label for="supabase-url-input">Supabase Project URL</label>
-              <input id="supabase-url-input" type="url" placeholder="https://xxxx.supabase.co" />
-            </div>
-            <div class="field-group">
-              <label for="supabase-key-input">Supabase Anon Public Key</label>
-              <input id="supabase-key-input" type="password" placeholder="eyJhbGciOi..." />
-            </div>
-            <div class="field-group">
-              <label for="vapid-key-input">锁屏推送公钥（VAPID Public Key，可选）</label>
-              <input id="vapid-key-input" type="text" placeholder="BEl62iUYgUivxIkv..." />
-            </div>
-            <div class="settings-btn-row">
-              <button type="button" id="save-cloud-btn" class="primary-btn small">保存并连接云端</button>
-              <button type="button" id="clear-cloud-btn" class="secondary-btn">切回本地模式</button>
-            </div>
-          </div>
-
-          <div class="settings-section">
-            <h4>本地数据管理</h4>
-            <button type="button" id="clear-local-msgs-btn" class="danger-btn">清空当前房间本地缓存</button>
-          </div>
+          </details>
         </div>
       </div>
     </div>
