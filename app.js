@@ -916,7 +916,7 @@ async function decryptMessageObject(msg, roomId) {
 
 function updateHeaderUI() {
   if (!state.session) return;
-  renderAvatarInto(els.headerAvatar, './icon-512.png');
+  if (els.headerAvatar) renderAvatarInto(els.headerAvatar, './icon-512.png');
   els.headerRoomName.textContent = '小窝';
   renderPeerPresenceUI();
   if (els.syncBadge) {
@@ -1860,7 +1860,7 @@ function bindEvents() {
   });
 
   // 聊天页点击左上角头像也可直接打开设置修改
-  els.headerAvatar.addEventListener('click', openSettingsModal);
+  if (els.headerAvatar) els.headerAvatar.addEventListener('click', openSettingsModal);
 
   // 设置抽屉内修改头像和昵称
   els.settingsAvatarPicker.addEventListener('click', (e) => {
