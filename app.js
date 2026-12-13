@@ -53,10 +53,17 @@ const state = {
 const els = {
   authView: document.getElementById('auth-view'),
   chatView: document.getElementById('chat-view'),
+  tabLogin: document.getElementById('tab-login'),
+  tabRegister: document.getElementById('tab-register'),
   enterForm: document.getElementById('enter-form'),
-  nicknameInput: document.getElementById('nickname-input'),
+  emailInput: document.getElementById('email-input'),
   passcodeInput: document.getElementById('passcode-input'),
+  confirmPasscodeGroup: document.getElementById('confirm-passcode-group'),
+  confirmPasscodeInput: document.getElementById('confirm-passcode-input'),
+  registerProfileFields: document.getElementById('register-profile-fields'),
+  nicknameInput: document.getElementById('nickname-input'),
   roomInput: document.getElementById('room-input'),
+  authSubmitBtn: document.getElementById('auth-submit-btn'),
   avatarPicker: document.getElementById('avatar-picker'),
   authAvatarPreview: document.getElementById('auth-avatar-preview'),
   authAvatarFile: document.getElementById('auth-avatar-file'),
@@ -110,6 +117,10 @@ const els = {
   clearCloudBtn: document.getElementById('clear-cloud-btn'),
   clearLocalMsgsBtn: document.getElementById('clear-local-msgs-btn'),
   forceUpdateBtn: document.getElementById('force-update-btn'),
+  oldPwdInput: document.getElementById('old-pwd-input'),
+  newPwdInput: document.getElementById('new-pwd-input'),
+  confirmNewPwdInput: document.getElementById('confirm-new-pwd-input'),
+  changePwdBtn: document.getElementById('change-pwd-btn'),
 
   imageLightbox: document.getElementById('image-lightbox'),
   lightboxImg: document.getElementById('lightbox-img'),
@@ -118,6 +129,7 @@ const els = {
 
 let selectedAvatar = '🌷';
 let editingAvatar = '🌷';
+let authMode = 'login'; // 'login' | 'register'
 let toastTimer = null;
 
 function isImageAvatar(val) {
@@ -742,6 +754,68 @@ const E2EE_MEDIA_PREFIX = 'encmedia:v1:';
 const roomCryptoKeyCache = new Map();
 const cloudRoomIdCache = new Map();
 const decryptedMediaCache = new Map(); // encryptedMediaRef -> Promise<objectUrl>
+
+// 邮箱哈希 & 密码慢哈希（本地不可逆计算，云端绝不存明文邮箱和明文密码）
+async function hashEmail(email) {
+  const normalized = (email || '').trim().toLowerCase();
+  const data = new TextEncoder().encode(`whisper-email-v1:${normalized}`);
+  const buf = await window.crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(buf))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function hashPasswordForEmail(email, password) {
+  const normalizedEmail = (email || '').trim().toLowerCase();
+  const enc = new TextEncoder();
+  const keyMaterial = await window.crypto.subtle.importKey(
+    'raw',
+    enc.encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = await window.crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: enc.encode(`whisper-pwd-v1:${normalizedEmail}`),
+      iterations: 100000,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    256
+  );
+  return Array.from(new Uint8Array(bits))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function callAccountRpc(fnName, body) {
+  const baseUrl = state.cloud.url.replace(/\/+$/, '');
+  const res = await fetch(`${baseUrl}/rest/v1/rpc/${fnName}`, {
+    method: 'POST',
+    headers: getSupabaseHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    throw new Error(`账号服务请求失败(${res.status})`);
+  }
+  return res.json();
+}
+
+function setAuthMode(mode) {
+  authMode = mode === 'register' ? 'register' : 'login';
+  const isReg = authMode === 'register';
+  if (els.tabLogin) els.tabLogin.classList.toggle('active', !isReg);
+  if (els.tabRegister) els.tabRegister.classList.toggle('active', isReg);
+  if (els.confirmPasscodeGroup) els.confirmPasscodeGroup.classList.toggle('hidden', !isReg);
+  if (els.registerProfileFields) els.registerProfileFields.classList.toggle('hidden', !isReg);
+  if (els.confirmPasscodeInput) els.confirmPasscodeInput.required = isReg;
+  if (els.nicknameInput) els.nicknameInput.required = isReg;
+  if (els.authSubmitBtn) {
+    els.authSubmitBtn.textContent = isReg ? '注册并进入小窝' : '登录进入小窝';
+  }
+}
 
 // 按房间暗号 + 个人专属密码生成跨设备永久唯一 ID（不可逆 SHA-256，与昵称彻底解耦）
 async function derivePermanentMemberId(roomId, passcode) {
@@ -1815,15 +1889,19 @@ function leaveChatTemporarily() {
 
   if (state.session) {
     saveJSON(STORAGE_KEYS.LAST_PROFILE, {
+      email: state.session.email || '',
       nickname: state.session.nickname,
       avatar: state.session.avatar,
       roomId: state.session.roomId,
     });
+    if (els.emailInput && state.session.email) els.emailInput.value = state.session.email;
     els.nicknameInput.value = state.session.nickname;
     if (els.passcodeInput) els.passcodeInput.value = '';
+    if (els.confirmPasscodeInput) els.confirmPasscodeInput.value = '';
     els.roomInput.value = '';
     els.roomInput.placeholder = '输入房间暗号即可回到聊天记录';
   }
+  setAuthMode('login');
 
   state.session = null;
   state.messages = [];
@@ -1945,31 +2023,80 @@ function saveRoomSenderId(cloudRoomId, senderId) {
   saveJSON(STORAGE_KEYS.ROOM_MEMBERSHIP, map);
 }
 
-// 进入房间
+  // 登录 / 首次注册切换
+  if (els.tabLogin) els.tabLogin.addEventListener('click', () => setAuthMode('login'));
+  if (els.tabRegister) els.tabRegister.addEventListener('click', () => setAuthMode('register'));
+
+  // 进入房间（邮箱账号登录 / 首次注册）
   els.enterForm.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const nickname = els.nicknameInput.value.trim();
+    const email = els.emailInput ? els.emailInput.value.trim().toLowerCase() : '';
     const passcode = els.passcodeInput ? els.passcodeInput.value.trim() : '';
+    const confirmPasscode = els.confirmPasscodeInput ? els.confirmPasscodeInput.value.trim() : '';
     const roomId = els.roomInput.value.trim();
-    if (!nickname || !passcode || !roomId) {
-      showToast('请填写昵称、个人专属密码和房间暗号');
+    const lastProfile = loadJSON(STORAGE_KEYS.LAST_PROFILE);
+    const inputNickname = els.nicknameInput.value.trim();
+    const nickname = inputNickname || (lastProfile && lastProfile.nickname) || email.split('@')[0] || '我';
+
+    if (!email || !email.includes('@')) {
+      showToast('请输入正确的邮箱地址');
       return;
+    }
+    if (passcode.length < 6) {
+      showToast('登录密码请至少输入 6 位');
+      return;
+    }
+    if (!roomId) {
+      showToast('请填写房间暗号');
+      return;
+    }
+    if (authMode === 'register') {
+      if (passcode !== confirmPasscode) {
+        showToast('两次输入的登录密码不一致');
+        return;
+      }
+      if (!inputNickname) {
+        showToast('请填写你的昵称');
+        return;
+      }
     }
 
     const cloudRoomId = await deriveCloudRoomId(roomId);
-    // 用「房间暗号 + 个人专属密码」生成跨设备永久唯一 ID，换新手机/改昵称永远是同一个 ID
-    const senderId = await derivePermanentMemberId(roomId, passcode);
+    let senderId = '';
 
-    const joinCheck = await verifyAndJoinCloudRoom(cloudRoomId, senderId);
-    if (!joinCheck.allowed) {
-      showToast('该小窝已满员（仅限 2 人进入）🔒', 3500);
-      return;
+    if (isCloudEnabled()) {
+      try {
+        if (els.authSubmitBtn) els.authSubmitBtn.disabled = true;
+        showToast(authMode === 'register' ? '正在注册账号...' : '正在验证密码...');
+        const emailHash = await hashEmail(email);
+        const passwordHash = await hashPasswordForEmail(email, passcode);
+        const rpcName = authMode === 'register' ? 'register_email_account' : 'login_email_account';
+        const result = await callAccountRpc(rpcName, {
+          p_email_hash: emailHash,
+          p_password_hash: passwordHash,
+          p_room_id: cloudRoomId,
+        });
+        if (!result || !result.ok) {
+          showToast((result && result.message) || '登录失败，请检查邮箱和密码', 3200);
+          return;
+        }
+        senderId = result.member_id;
+      } catch (err) {
+        console.error(err);
+        showToast('网络波动，请稍后重试');
+        return;
+      } finally {
+        if (els.authSubmitBtn) els.authSubmitBtn.disabled = false;
+      }
+    } else {
+      senderId = await derivePermanentMemberId(roomId, `${email}:${passcode}`);
     }
 
     saveRoomSenderId(cloudRoomId, senderId);
 
     state.session = {
       senderId,
+      email,
       nickname,
       avatar: selectedAvatar,
       roomId,
@@ -1977,6 +2104,7 @@ function saveRoomSenderId(cloudRoomId, senderId) {
     };
     saveJSON(STORAGE_KEYS.SESSION, state.session);
     saveJSON(STORAGE_KEYS.LAST_PROFILE, {
+      email,
       nickname,
       avatar: selectedAvatar,
       roomId,
@@ -2105,6 +2233,46 @@ function saveRoomSenderId(cloudRoomId, senderId) {
     showToast('本地缓存已清空');
   });
 
+  if (els.changePwdBtn) {
+    els.changePwdBtn.addEventListener('click', async () => {
+      if (!state.session || !state.session.email) {
+        showToast('请先用邮箱登录后再修改密码');
+        return;
+      }
+      const oldPwd = els.oldPwdInput ? els.oldPwdInput.value.trim() : '';
+      const newPwd = els.newPwdInput ? els.newPwdInput.value.trim() : '';
+      const confirmNewPwd = els.confirmNewPwdInput ? els.confirmNewPwdInput.value.trim() : '';
+      if (!oldPwd || newPwd.length < 6) {
+        showToast('请填写原密码及 6 位以上新密码');
+        return;
+      }
+      if (newPwd !== confirmNewPwd) {
+        showToast('两次输入的新密码不一致');
+        return;
+      }
+      try {
+        showToast('正在修改密码...');
+        const oldHash = await hashPasswordForEmail(state.session.email, oldPwd);
+        const newHash = await hashPasswordForEmail(state.session.email, newPwd);
+        const result = await callAccountRpc('change_email_password', {
+          p_member_id: state.session.senderId,
+          p_old_password_hash: oldHash,
+          p_new_password_hash: newHash,
+        });
+        if (!result || !result.ok) {
+          showToast((result && result.message) || '原密码不正确');
+          return;
+        }
+        if (els.oldPwdInput) els.oldPwdInput.value = '';
+        if (els.newPwdInput) els.newPwdInput.value = '';
+        if (els.confirmNewPwdInput) els.confirmNewPwdInput.value = '';
+        showToast('登录密码已修改 ✓');
+      } catch {
+        showToast('修改密码失败，请检查网络');
+      }
+    });
+  }
+
   if (els.forceUpdateBtn) {
     els.forceUpdateBtn.addEventListener('click', async () => {
       showToast('正在拉取最新版本...');
@@ -2194,10 +2362,14 @@ function init() {
   } else {
     const profile = savedSession || lastProfile;
     if (profile) {
+      if (els.emailInput && profile.email) els.emailInput.value = profile.email;
       els.nicknameInput.value = profile.nickname || '';
       selectedAvatar = profile.avatar || '🌷';
       renderAvatarInto(els.authAvatarPreview, selectedAvatar);
       syncAvatarPickerSelection(els.avatarPicker, selectedAvatar);
+      setAuthMode(profile.email ? 'login' : 'register');
+    } else {
+      setAuthMode('register');
     }
   }
 

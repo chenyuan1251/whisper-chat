@@ -24,44 +24,60 @@
         <h1 class="brand-title">小窝 · 密语</h1>
         <p class="brand-subtitle">只属于你们两个人的温馨私密空间</p>
 
+        <div class="auth-tabs" role="tablist">
+          <button type="button" id="tab-login" class="auth-tab active" data-mode="login">登录小窝</button>
+          <button type="button" id="tab-register" class="auth-tab" data-mode="register">首次注册</button>
+        </div>
+
         <form id="enter-form" class="auth-form">
           <div class="field-group">
-            <label for="nickname-input">我的昵称（随时可改）</label>
-            <input id="nickname-input" type="text" placeholder="比如：老婆 / 老公" maxlength="16" required />
+            <label for="email-input">我的邮箱</label>
+            <input id="email-input" type="email" placeholder="例如：name@qq.com" maxlength="64" required />
           </div>
 
           <div class="field-group">
-            <label for="passcode-input">我的专属密码（固定个人 ID）</label>
-            <input id="passcode-input" type="password" placeholder="自己设一个固定密码，换手机靠它认出你" maxlength="32" required />
-            <span class="field-hint">仅用于本机生成永久 ID，绝不上传云端；换新设备输它即可认回身份</span>
+            <label for="passcode-input">登录密码</label>
+            <input id="passcode-input" type="password" placeholder="输入 6 位以上登录密码" minlength="6" maxlength="32" required />
           </div>
 
-          <div class="field-group">
-            <label>选择头像（可选表情或上传照片）</label>
-            <div class="avatar-editor-row">
-              <div id="auth-avatar-preview" class="avatar-preview-lg">🌷</div>
-              <label class="upload-avatar-btn" for="auth-avatar-file">
-                📷 上传照片
-                <input id="auth-avatar-file" type="file" accept="image/*" class="hidden" />
-              </label>
+          <div id="confirm-passcode-group" class="field-group hidden">
+            <label for="confirm-passcode-input">确认登录密码</label>
+            <input id="confirm-passcode-input" type="password" placeholder="再输入一次登录密码" minlength="6" maxlength="32" />
+          </div>
+
+          <div id="register-profile-fields" class="register-profile-fields hidden">
+            <div class="field-group">
+              <label for="nickname-input">我的昵称（进房后随时可改）</label>
+              <input id="nickname-input" type="text" placeholder="比如：老婆 / 老公" maxlength="16" />
             </div>
-            <div id="avatar-picker" class="avatar-picker">
-              <button type="button" class="avatar-option selected" data-avatar="🌷">🌷</button>
-              <button type="button" class="avatar-option" data-avatar="🧸">🧸</button>
-              <button type="button" class="avatar-option" data-avatar="🌙">🌙</button>
-              <button type="button" class="avatar-option" data-avatar="☀️">☀️</button>
-              <button type="button" class="avatar-option" data-avatar="🐱">🐱</button>
-              <button type="button" class="avatar-option" data-avatar="🐶">🐶</button>
+
+            <div class="field-group">
+              <label>选择头像（可选表情或上传照片）</label>
+              <div class="avatar-editor-row">
+                <div id="auth-avatar-preview" class="avatar-preview-lg">🌷</div>
+                <label class="upload-avatar-btn" for="auth-avatar-file">
+                  📷 上传照片
+                  <input id="auth-avatar-file" type="file" accept="image/*" class="hidden" />
+                </label>
+              </div>
+              <div id="avatar-picker" class="avatar-picker">
+                <button type="button" class="avatar-option selected" data-avatar="🌷">🌷</button>
+                <button type="button" class="avatar-option" data-avatar="🧸">🧸</button>
+                <button type="button" class="avatar-option" data-avatar="🌙">🌙</button>
+                <button type="button" class="avatar-option" data-avatar="☀️">☀️</button>
+                <button type="button" class="avatar-option" data-avatar="🐱">🐱</button>
+                <button type="button" class="avatar-option" data-avatar="🐶">🐶</button>
+              </div>
             </div>
           </div>
 
           <div class="field-group">
             <label for="room-input">专属房间暗号</label>
             <input id="room-input" type="password" placeholder="输入你们约定的暗号（自动星号隐藏）" maxlength="32" required />
-            <span class="field-hint">双方输入相同暗号即可进入同一个加密房间（限 2 人）</span>
+            <span class="field-hint">换新手机用同一邮箱和密码登录，永久认出你的 ID（限 2 人）</span>
           </div>
 
-          <button type="submit" class="primary-btn">进入我们的小窝</button>
+          <button type="submit" id="auth-submit-btn" class="primary-btn">登录进入小窝</button>
         </form>
       </div>
     </section>
@@ -276,11 +292,33 @@
             <div class="settings-row">
               <div class="settings-row-info">
                 <span class="settings-row-label">刷新到最新版</span>
-                <span class="settings-row-sub">当前版本 v29</span>
+                <span class="settings-row-sub">当前版本 v30</span>
               </div>
               <button type="button" id="force-update-btn" class="chip-btn">检查更新</button>
             </div>
           </div>
+
+          <!-- 修改登录密码 -->
+          <details class="advanced-details">
+            <summary>🔑 修改我的登录密码</summary>
+            <div class="advanced-body">
+              <div class="field-group">
+                <label for="old-pwd-input">原登录密码</label>
+                <input id="old-pwd-input" class="compact-input" type="password" placeholder="输入当前密码" />
+              </div>
+              <div class="field-group">
+                <label for="new-pwd-input">新登录密码（6 位以上）</label>
+                <input id="new-pwd-input" class="compact-input" type="password" placeholder="输入新密码" minlength="6" maxlength="32" />
+              </div>
+              <div class="field-group">
+                <label for="confirm-new-pwd-input">确认新密码</label>
+                <input id="confirm-new-pwd-input" class="compact-input" type="password" placeholder="再输入一次新密码" minlength="6" maxlength="32" />
+              </div>
+              <div class="compact-actions" style="margin-top: 6px;">
+                <button type="button" id="change-pwd-btn" class="chip-btn primary">保存新密码</button>
+              </div>
+            </div>
+          </details>
 
           <!-- 折叠的高级云端配置 -->
           <details class="advanced-details">
