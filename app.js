@@ -1695,7 +1695,7 @@ function bindEvents() {
   });
 
   // 设置抽屉与锁屏推送
-  els.pushBellBtn.addEventListener('click', enablePushNotifications);
+  if (els.pushBellBtn) els.pushBellBtn.addEventListener('click', enablePushNotifications);
   els.enablePushBtn.addEventListener('click', enablePushNotifications);
   els.toggleSoundBtn.addEventListener('click', () => {
     state.prefs.soundEnabled = !state.prefs.soundEnabled;
