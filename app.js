@@ -568,32 +568,44 @@ async function savePushSubscriptionToSupabase(subscription) {
 }
 
 async function enablePushNotifications() {
+  const setStatus = (msg) => {
+    if (els.pushStatusPill) els.pushStatusPill.textContent = msg;
+  };
+
   if (isIOSDevice() && !isStandalonePWA()) {
-    showToast('请先点 Safari 底部「分享 → 添加到主屏幕」，再从桌面图标打开开启', 3500);
+    setStatus('请从桌面「小窝」图标打开后再开启');
+    showToast('请从桌面「小窝」图标打开后再开启', 3200);
     return;
   }
   if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) {
-    showToast('当前环境不支持 Web Push（需 HTTPS 访问）');
-    return;
-  }
-
-  const permission = await Notification.requestPermission();
-  if (permission !== 'granted') {
-    showToast('未获得通知权限，请在系统设置中允许通知');
-    await refreshPushStatusUI();
-    return;
-  }
-
-  if (!isCloudEnabled() || !state.cloud.vapidPublicKey) {
-    showToast('通知权限已开！再填入 Supabase 和 VAPID 公钥即可锁屏推送', 3200);
-    openSettingsModal();
-    await refreshPushStatusUI();
+    setStatus('当前环境不支持锁屏推送');
+    showToast('当前环境不支持 Web Push（需从桌面图标打开）');
     return;
   }
 
   try {
-    showToast('正在绑定锁屏推送...');
-    const reg = await navigator.serviceWorker.ready;
+    setStatus('正在请求通知权限...');
+    const permission = await Notification.requestPermission();
+    if (permission !== 'granted') {
+      setStatus('未允许通知（请在 iPhone 设置中打开）');
+      showToast('未获得通知权限，请在手机设置中允许通知');
+      return;
+    }
+
+    if (!isCloudEnabled() || !state.cloud.vapidPublicKey) {
+      setStatus('缺少云端推送密钥');
+      showToast('请先在高级设置中确认云端配置');
+      return;
+    }
+
+    setStatus('正在启动推送服务...');
+    let reg = await navigator.serviceWorker.getRegistration();
+    if (!reg) {
+      reg = await navigator.serviceWorker.register('./sw.js');
+    }
+    reg = await navigator.serviceWorker.ready;
+
+    setStatus('正在绑定本机推送...');
     let sub = await reg.pushManager.getSubscription();
     if (!sub) {
       sub = await reg.pushManager.subscribe({
@@ -601,12 +613,16 @@ async function enablePushNotifications() {
         applicationServerKey: urlBase64ToUint8Array(state.cloud.vapidPublicKey.trim()),
       });
     }
+
+    setStatus('正在同步到云端...');
     await savePushSubscriptionToSupabase(sub);
     await refreshPushStatusUI();
-    showToast('锁屏推送已开启 ✓');
+    showToast('锁屏加密提醒已开启 ✓');
   } catch (err) {
     console.error(err);
-    showToast(err.message || '开启锁屏推送失败，请检查 VAPID 公钥');
+    const reason = (err && err.message) ? err.message.slice(0, 48) : '未知错误';
+    setStatus(`开启失败：${reason}`);
+    showToast(`开启失败：${reason}`, 3500);
   }
 }
 
