@@ -634,7 +634,59 @@ async function triggerCloudPush(msg) {
 }
 
 const E2EE_PREFIX = 'enc:v1:';
+const E2EE_MEDIA_PREFIX = 'encmedia:v1:';
 const roomCryptoKeyCache = new Map();
+const decryptedMediaCache = new Map(); // encryptedMediaRef -> Promise<objectUrl>
+
+async function encryptBlobForRoom(blob, roomId) {
+  const key = await getRoomCryptoKey(roomId);
+  if (!key) return { blob, encrypted: false };
+  const iv = window.crypto.getRandomValues(new Uint8Array(12));
+  const plainBuf = await blob.arrayBuffer();
+  const cipherBuf = await window.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plainBuf);
+  const combined = new Uint8Array(iv.byteLength + cipherBuf.byteLength);
+  combined.set(iv, 0);
+  combined.set(new Uint8Array(cipherBuf), iv.byteLength);
+  return {
+    blob: new Blob([combined], { type: 'application/octet-stream' }),
+    encrypted: true,
+    originalMime: blob.type || 'application/octet-stream',
+  };
+}
+
+function resolveMediaUrl(mediaRef, roomId) {
+  if (!mediaRef || typeof mediaRef !== 'string' || !mediaRef.startsWith(E2EE_MEDIA_PREFIX)) {
+    return Promise.resolve(mediaRef);
+  }
+  const cacheKey = `${roomId}::${mediaRef}`;
+  if (decryptedMediaCache.has(cacheKey)) {
+    return decryptedMediaCache.get(cacheKey);
+  }
+  const task = (async () => {
+    const rest = mediaRef.slice(E2EE_MEDIA_PREFIX.length);
+    const sep = rest.indexOf('|');
+    if (sep === -1) return mediaRef;
+    const mime = rest.slice(0, sep) || 'application/octet-stream';
+    const rawUrl = rest.slice(sep + 1);
+    const key = await getRoomCryptoKey(roomId);
+    if (!key) throw new Error('当前环境不支持媒体解密');
+    const res = await fetch(rawUrl);
+    if (!res.ok) throw new Error(`拉取加密媒体失败(${res.status})`);
+    const buf = await res.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    if (bytes.byteLength <= 12) throw new Error('加密媒体数据异常');
+    const iv = bytes.slice(0, 12);
+    const cipherBytes = bytes.slice(12);
+    const plainBuf = await window.crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, cipherBytes);
+    const plainBlob = new Blob([plainBuf], { type: mime });
+    return URL.createObjectURL(plainBlob);
+  })().catch((err) => {
+    decryptedMediaCache.delete(cacheKey);
+    throw err;
+  });
+  decryptedMediaCache.set(cacheKey, task);
+  return task;
+}
 
 function bytesToBase64(bytes) {
   let bin = '';
@@ -898,11 +950,23 @@ function renderMessages({ scrollToBottom = true } = {}) {
       if (!msg.reply_to) bubble.classList.add('image-bubble');
       const img = document.createElement('img');
       img.className = 'msg-image';
-      img.src = msg.media_url;
       img.alt = '聊天图片';
       img.loading = 'lazy';
+      const roomId = state.session ? state.session.roomId : msg.room_id;
+      if (msg.media_url && msg.media_url.startsWith(E2EE_MEDIA_PREFIX)) {
+        resolveMediaUrl(msg.media_url, roomId)
+          .then((objUrl) => {
+            img.src = objUrl;
+          })
+          .catch(() => {
+            img.alt = '加密图片解密失败';
+          });
+      } else {
+        img.src = msg.media_url;
+      }
       img.addEventListener('click', () => {
-        els.lightboxImg.src = msg.media_url;
+        if (!img.src) return;
+        els.lightboxImg.src = img.src;
         els.imageLightbox.classList.remove('hidden');
       });
       bubble.appendChild(img);
@@ -952,7 +1016,7 @@ function renderMessages({ scrollToBottom = true } = {}) {
   }
 }
 
-function togglePlayVoice(msg) {
+async function togglePlayVoice(msg) {
   if (state.playingAudio) {
     state.playingAudio.pause();
     state.playingAudio = null;
@@ -962,7 +1026,18 @@ function togglePlayVoice(msg) {
     if (prevId === msg.id) return;
   }
 
-  const audio = new Audio(msg.media_url);
+  let playSrc = msg.media_url;
+  if (playSrc && playSrc.startsWith(E2EE_MEDIA_PREFIX)) {
+    try {
+      const roomId = state.session ? state.session.roomId : msg.room_id;
+      playSrc = await resolveMediaUrl(playSrc, roomId);
+    } catch {
+      showToast('加密语音解密失败，请检查暗号或网络');
+      return;
+    }
+  }
+
+  const audio = new Audio(playSrc);
   state.playingAudio = audio;
   state.playingMsgId = msg.id;
   renderMessages({ scrollToBottom: false });
@@ -997,19 +1072,34 @@ function getSupabaseHeaders(extra = {}) {
   };
 }
 
-async function uploadMediaToSupabase(blob, ext) {
+async function uploadMediaToSupabase(blob, ext, { encrypt = true } = {}) {
   const baseUrl = state.cloud.url.replace(/\/+$/, '');
+  let uploadBlob = blob;
+  let uploadExt = ext;
+  let originalMime = blob.type || 'application/octet-stream';
+  let didEncrypt = false;
+
+  if (encrypt && state.session && state.session.roomId) {
+    const encResult = await encryptBlobForRoom(blob, state.session.roomId);
+    if (encResult.encrypted) {
+      uploadBlob = encResult.blob;
+      uploadExt = 'enc';
+      originalMime = encResult.originalMime;
+      didEncrypt = true;
+    }
+  }
+
   const path = `${encodeURIComponent(state.session.roomId)}/${Date.now()}_${Math.random()
     .toString(36)
-    .slice(2, 8)}.${ext}`;
+    .slice(2, 8)}.${uploadExt}`;
 
   const res = await fetch(`${baseUrl}/storage/v1/object/chat-media/${path}`, {
     method: 'POST',
     headers: getSupabaseHeaders({
-      'Content-Type': blob.type || 'application/octet-stream',
+      'Content-Type': uploadBlob.type || 'application/octet-stream',
       'x-upsert': 'false',
     }),
-    body: blob,
+    body: uploadBlob,
   });
 
   if (!res.ok) {
@@ -1017,7 +1107,8 @@ async function uploadMediaToSupabase(blob, ext) {
     throw new Error(`上传媒体失败(${res.status}): ${errText}`);
   }
 
-  return `${baseUrl}/storage/v1/object/public/chat-media/${path}`;
+  const publicUrl = `${baseUrl}/storage/v1/object/public/chat-media/${path}`;
+  return didEncrypt ? `${E2EE_MEDIA_PREFIX}${originalMime}|${publicUrl}` : publicUrl;
 }
 
 async function pushMessageToSupabase(msg) {
@@ -1294,9 +1385,17 @@ function renderStickerGrid() {
     const card = document.createElement('div');
     card.className = 'sticker-card';
     const img = document.createElement('img');
-    img.src = sticker.url;
     img.alt = '表情包';
     img.loading = 'lazy';
+    if (sticker.url && sticker.url.startsWith(E2EE_MEDIA_PREFIX) && state.session) {
+      resolveMediaUrl(sticker.url, state.session.roomId)
+        .then((objUrl) => {
+          img.src = objUrl;
+        })
+        .catch(() => {});
+    } else {
+      img.src = sticker.url;
+    }
     card.appendChild(img);
 
     card.addEventListener('click', () => {
