@@ -36,7 +36,10 @@
           </div>
 
           <div class="field-group">
-            <label for="passcode-input">登录密码</label>
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <label for="passcode-input">登录密码</label>
+              <button type="button" id="open-forgot-btn" class="text-link-btn" style="padding:0;font-size:12px;">忘记密码？</button>
+            </div>
             <input id="passcode-input" type="password" placeholder="输入 6 位以上登录密码" minlength="6" maxlength="32" required />
           </div>
 
@@ -292,7 +295,7 @@
             <div class="settings-row">
               <div class="settings-row-info">
                 <span class="settings-row-label">刷新到最新版</span>
-                <span class="settings-row-sub">当前版本 v30</span>
+                <span class="settings-row-sub">当前版本 v31</span>
               </div>
               <button type="button" id="force-update-btn" class="chip-btn">检查更新</button>
             </div>
@@ -342,6 +345,49 @@
               </div>
             </div>
           </details>
+        </div>
+      </div>
+    </div>
+
+    <!-- 邮箱找回密码弹窗 -->
+    <div id="reset-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="reset-title">
+      <div class="modal-sheet">
+        <div class="modal-header">
+          <h3 id="reset-title">邮箱找回密码</h3>
+          <button type="button" id="close-reset-btn" class="icon-btn" aria-label="关闭">✕</button>
+        </div>
+        <div class="modal-body">
+          <!-- 步骤 1：发送找回邮件 -->
+          <div id="reset-step-send" class="settings-card">
+            <div class="settings-card-title">通过注册邮箱验证身份</div>
+            <div class="field-group">
+              <label for="reset-email-input">我的注册邮箱</label>
+              <input id="reset-email-input" class="compact-input" type="email" placeholder="例如：name@qq.com" />
+            </div>
+            <p class="section-desc" style="margin:0;">
+              点击发送后，请到邮箱打开验证邮件并点里面的确认链接，会自动跳回小窝设置新密码（若没收到请看一眼垃圾箱）。
+            </p>
+            <div class="compact-actions" style="margin-top:4px;">
+              <button type="button" id="send-reset-email-btn" class="chip-btn primary">发送找回邮件</button>
+            </div>
+          </div>
+
+          <!-- 步骤 2：邮件验证通过后设置新密码 -->
+          <div id="reset-step-newpwd" class="settings-card hidden">
+            <div class="settings-card-title">邮箱验证已通过，请设置新密码</div>
+            <div class="settings-row-sub" id="reset-verified-email"></div>
+            <div class="field-group">
+              <label for="reset-new-pwd-input">新登录密码（6 位以上）</label>
+              <input id="reset-new-pwd-input" class="compact-input" type="password" placeholder="输入新密码" minlength="6" maxlength="32" />
+            </div>
+            <div class="field-group">
+              <label for="reset-confirm-pwd-input">确认新密码</label>
+              <input id="reset-confirm-pwd-input" class="compact-input" type="password" placeholder="再输入一次新密码" minlength="6" maxlength="32" />
+            </div>
+            <div class="compact-actions" style="margin-top:4px;">
+              <button type="button" id="confirm-reset-pwd-btn" class="chip-btn primary">确认重置密码</button>
+            </div>
+          </div>
         </div>
       </div>
     </div>

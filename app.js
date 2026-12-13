@@ -121,6 +121,17 @@ const els = {
   newPwdInput: document.getElementById('new-pwd-input'),
   confirmNewPwdInput: document.getElementById('confirm-new-pwd-input'),
   changePwdBtn: document.getElementById('change-pwd-btn'),
+  openForgotBtn: document.getElementById('open-forgot-btn'),
+  resetModal: document.getElementById('reset-modal'),
+  closeResetBtn: document.getElementById('close-reset-btn'),
+  resetStepSend: document.getElementById('reset-step-send'),
+  resetStepNewPwd: document.getElementById('reset-step-newpwd'),
+  resetEmailInput: document.getElementById('reset-email-input'),
+  sendResetEmailBtn: document.getElementById('send-reset-email-btn'),
+  resetVerifiedEmail: document.getElementById('reset-verified-email'),
+  resetNewPwdInput: document.getElementById('reset-new-pwd-input'),
+  resetConfirmPwdInput: document.getElementById('reset-confirm-pwd-input'),
+  confirmResetPwdBtn: document.getElementById('confirm-reset-pwd-btn'),
 
   imageLightbox: document.getElementById('image-lightbox'),
   lightboxImg: document.getElementById('lightbox-img'),
@@ -130,6 +141,7 @@ const els = {
 let selectedAvatar = '🌷';
 let editingAvatar = '🌷';
 let authMode = 'login'; // 'login' | 'register'
+let pendingResetAuth = null; // { accessToken, email }
 let toastTimer = null;
 
 function isImageAvatar(val) {
@@ -812,8 +824,64 @@ function setAuthMode(mode) {
   if (els.registerProfileFields) els.registerProfileFields.classList.toggle('hidden', !isReg);
   if (els.confirmPasscodeInput) els.confirmPasscodeInput.required = isReg;
   if (els.nicknameInput) els.nicknameInput.required = isReg;
+  if (els.openForgotBtn) els.openForgotBtn.classList.toggle('hidden', isReg);
   if (els.authSubmitBtn) {
     els.authSubmitBtn.textContent = isReg ? '注册并进入小窝' : '登录进入小窝';
+  }
+}
+
+function openResetModal(step = 'send') {
+  if (!els.resetModal) return;
+  const isNewPwd = step === 'newpwd';
+  if (els.resetStepSend) els.resetStepSend.classList.toggle('hidden', isNewPwd);
+  if (els.resetStepNewPwd) els.resetStepNewPwd.classList.toggle('hidden', !isNewPwd);
+  if (!isNewPwd && els.resetEmailInput && els.emailInput && els.emailInput.value) {
+    els.resetEmailInput.value = els.emailInput.value.trim();
+  }
+  els.resetModal.classList.remove('hidden');
+}
+
+function closeResetModal() {
+  if (els.resetModal) els.resetModal.classList.add('hidden');
+}
+
+async function handleEmailResetCallbackIfPresent() {
+  const hash = window.location.hash || '';
+  if (!hash.includes('access_token=')) return;
+  const params = new URLSearchParams(hash.replace(/^#/, ''));
+  const accessToken = params.get('access_token');
+  if (!accessToken || !isCloudEnabled()) return;
+
+  // 立刻清掉 URL 里的敏感 token
+  try {
+    window.history.replaceState(null, '', `${window.location.origin}${window.location.pathname}`);
+  } catch {
+    // ignore
+  }
+
+  try {
+    const baseUrl = state.cloud.url.replace(/\/+$/, '');
+    const res = await fetch(`${baseUrl}/auth/v1/user`, {
+      headers: {
+        apikey: state.cloud.key,
+        Authorization: `Bearer ${accessToken}`,
+      },
+    });
+    if (!res.ok) {
+      showToast('找回链接已过期，请重新发送找回邮件', 3500);
+      return;
+    }
+    const user = await res.json();
+    const verifiedEmail = (user && user.email ? user.email : '').trim().toLowerCase();
+    if (!verifiedEmail) return;
+
+    pendingResetAuth = { accessToken, email: verifiedEmail };
+    if (els.resetVerifiedEmail) {
+      els.resetVerifiedEmail.textContent = `已验证邮箱：${verifiedEmail}`;
+    }
+    openResetModal('newpwd');
+  } catch {
+    showToast('验证找回链接失败，请重试');
   }
 }
 
@@ -2112,6 +2180,107 @@ function saveRoomSenderId(cloudRoomId, senderId) {
     enterChatView();
   });
 
+  // 忘记密码找回弹窗
+  if (els.openForgotBtn) {
+    els.openForgotBtn.addEventListener('click', () => openResetModal('send'));
+  }
+  if (els.closeResetBtn) {
+    els.closeResetBtn.addEventListener('click', closeResetModal);
+  }
+  if (els.resetModal) {
+    els.resetModal.addEventListener('click', (e) => {
+      if (e.target === els.resetModal) closeResetModal();
+    });
+  }
+  if (els.sendResetEmailBtn) {
+    els.sendResetEmailBtn.addEventListener('click', async () => {
+      const email = els.resetEmailInput ? els.resetEmailInput.value.trim().toLowerCase() : '';
+      if (!email || !email.includes('@')) {
+        showToast('请输入正确的注册邮箱');
+        return;
+      }
+      if (!isCloudEnabled()) {
+        showToast('本地模式不支持发送邮件');
+        return;
+      }
+      try {
+        els.sendResetEmailBtn.disabled = true;
+        showToast('正在发送找回邮件...');
+        const baseUrl = state.cloud.url.replace(/\/+$/, '');
+        const redirectUrl = `${window.location.origin}${window.location.pathname}`;
+        const res = await fetch(`${baseUrl}/auth/v1/otp`, {
+          method: 'POST',
+          headers: getSupabaseHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            email,
+            create_user: true,
+            email_redirect_to: redirectUrl,
+          }),
+        });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          showToast(errData.msg || errData.error_description || '发送过于频繁，请稍后再试', 3500);
+          return;
+        }
+        showToast('找回邮件已发送，请去邮箱点击确认链接 ✓', 4000);
+      } catch {
+        showToast('发送失败，请检查网络');
+      } finally {
+        els.sendResetEmailBtn.disabled = false;
+      }
+    });
+  }
+  if (els.confirmResetPwdBtn) {
+    els.confirmResetPwdBtn.addEventListener('click', async () => {
+      if (!pendingResetAuth) {
+        showToast('邮箱验证已失效，请重新发送找回邮件');
+        openResetModal('send');
+        return;
+      }
+      const newPwd = els.resetNewPwdInput ? els.resetNewPwdInput.value.trim() : '';
+      const confirmPwd = els.resetConfirmPwdInput ? els.resetConfirmPwdInput.value.trim() : '';
+      if (newPwd.length < 6) {
+        showToast('新密码请至少输入 6 位');
+        return;
+      }
+      if (newPwd !== confirmPwd) {
+        showToast('两次输入的新密码不一致');
+        return;
+      }
+      try {
+        els.confirmResetPwdBtn.disabled = true;
+        showToast('正在重置密码...');
+        const newHash = await hashPasswordForEmail(pendingResetAuth.email, newPwd);
+        const baseUrl = state.cloud.url.replace(/\/+$/, '');
+        const res = await fetch(`${baseUrl}/rest/v1/rpc/reset_email_password_with_auth`, {
+          method: 'POST',
+          headers: {
+            apikey: state.cloud.key,
+            Authorization: `Bearer ${pendingResetAuth.accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ p_new_password_hash: newHash }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+          showToast(data.message || '重置失败，请确认该邮箱已注册', 3500);
+          return;
+        }
+        if (els.emailInput) els.emailInput.value = pendingResetAuth.email;
+        if (els.resetNewPwdInput) els.resetNewPwdInput.value = '';
+        if (els.resetConfirmPwdInput) els.resetConfirmPwdInput.value = '';
+        pendingResetAuth = null;
+        closeResetModal();
+        setAuthMode('login');
+        showToast('密码已重置成功，请用新密码登录 ✓', 3500);
+      } catch {
+        showToast('网络波动，请稍后重试');
+      } finally {
+        els.confirmResetPwdBtn.disabled = false;
+      }
+    });
+  }
+
   // 发送文字 & 取消引用（阻止发送按钮抢走焦点，避免 iPhone 键盘每次发送后自动收起）
   els.cancelReplyBtn.addEventListener('click', () => setReplyTarget(null));
   els.sendBtn.addEventListener('mousedown', (e) => e.preventDefault());
@@ -2377,6 +2546,9 @@ function init() {
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
+
+  // 检测是否从邮箱找回密码链接跳回
+  handleEmailResetCallbackIfPresent();
 }
 
 init();
