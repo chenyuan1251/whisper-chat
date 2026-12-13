@@ -119,7 +119,7 @@ let editingAvatar = '🌷';
 let toastTimer = null;
 
 function isImageAvatar(val) {
-  return typeof val === 'string' && /^(https?:\/\/|data:image\/)/i.test(val);
+  return typeof val === 'string' && /^(https?:\/\/|data:image\/|\.\/)/i.test(val);
 }
 
 function renderAvatarInto(el, avatarVal) {
@@ -916,7 +916,7 @@ async function decryptMessageObject(msg, roomId) {
 
 function updateHeaderUI() {
   if (!state.session) return;
-  renderAvatarInto(els.headerAvatar, state.session.avatar);
+  renderAvatarInto(els.headerAvatar, './icon-512.png');
   els.headerRoomName.textContent = '小窝';
   renderPeerPresenceUI();
   if (els.syncBadge) {
