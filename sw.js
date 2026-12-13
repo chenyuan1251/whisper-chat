@@ -1,4 +1,4 @@
-const CACHE_NAME = 'whisper-chat-v2';
+const CACHE_NAME = 'whisper-chat-v3';
 const ASSETS = [
   './',
   './index.html',

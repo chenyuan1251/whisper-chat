@@ -356,7 +356,7 @@ function isCloudEnabled() {
   return Boolean(state.cloud && state.cloud.url && state.cloud.key);
 }
 
-// 温和的新消息水滴提示音（零外链音频，Web Audio 合成）
+// 喜鹊「喳-喳-喳」清脆叫声（纯 Web Audio API 合成，零外链音频、iPhone 兼容）
 function playSoftChime() {
   if (!state.prefs.soundEnabled) return;
   try {
@@ -364,20 +364,82 @@ function playSoftChime() {
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
     const now = ctx.currentTime;
-    [660, 880].forEach((freq, idx) => {
+
+    // 模拟喜鹊标志性的三连短促「喳-喳-喳」
+    const chirps = [
+      { offset: 0.0, dur: 0.095, fStart: 2300, fPeak: 3500, fEnd: 2550, vol: 0.11 },
+      { offset: 0.145, dur: 0.09, fStart: 2450, fPeak: 3650, fEnd: 2650, vol: 0.12 },
+      { offset: 0.285, dur: 0.115, fStart: 2250, fPeak: 3400, fEnd: 2350, vol: 0.10 },
+    ];
+
+    // 预生成一小段白噪声，用于模拟喜鹊叫声中清脆略带砂感的「喳」音色
+    const noiseLen = Math.floor(ctx.sampleRate * 0.14);
+    const noiseBuf = ctx.createBuffer(1, noiseLen, ctx.sampleRate);
+    const noiseData = noiseBuf.getChannelData(0);
+    for (let i = 0; i < noiseLen; i += 1) {
+      noiseData[i] = Math.random() * 2 - 1;
+    }
+
+    for (const c of chirps) {
+      const t0 = now + c.offset;
+      const tMid = t0 + c.dur * 0.35;
+      const tEnd = t0 + c.dur;
+
+      // 主音调 + 轻微快速调频（产生喜鹊特有的清亮颤音）
       const osc = ctx.createOscillator();
+      const mod = ctx.createOscillator();
+      const modGain = ctx.createGain();
+      const filter = ctx.createBiquadFilter();
       const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + idx * 0.09);
-      gain.gain.setValueAtTime(0.001, now + idx * 0.09);
-      gain.gain.exponentialRampToValueAtTime(0.08, now + idx * 0.09 + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.09 + 0.22);
-      osc.connect(gain);
+
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(c.fStart, t0);
+      osc.frequency.exponentialRampToValueAtTime(c.fPeak, tMid);
+      osc.frequency.exponentialRampToValueAtTime(c.fEnd, tEnd);
+
+      mod.type = 'sine';
+      mod.frequency.setValueAtTime(68, t0);
+      modGain.gain.setValueAtTime(240, t0);
+      mod.connect(modGain);
+      modGain.connect(osc.frequency);
+
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(2900, t0);
+      filter.Q.setValueAtTime(2.6, t0);
+
+      gain.gain.setValueAtTime(0.001, t0);
+      gain.gain.exponentialRampToValueAtTime(c.vol, t0 + 0.014);
+      gain.gain.exponentialRampToValueAtTime(0.001, tEnd);
+
+      osc.connect(filter);
+      filter.connect(gain);
       gain.connect(ctx.destination);
-      osc.start(now + idx * 0.09);
-      osc.stop(now + idx * 0.09 + 0.24);
-    });
-    setTimeout(() => ctx.close().catch(() => {}), 500);
+
+      osc.start(t0);
+      mod.start(t0);
+      osc.stop(tEnd + 0.01);
+      mod.stop(tEnd + 0.01);
+
+      // 叠加轻柔带通噪声，增强「喳」的逼真鸟鸣质感
+      const noise = ctx.createBufferSource();
+      noise.buffer = noiseBuf;
+      const nFilter = ctx.createBiquadFilter();
+      nFilter.type = 'bandpass';
+      nFilter.frequency.setValueAtTime(3200, t0);
+      nFilter.Q.setValueAtTime(3.2, t0);
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.001, t0);
+      nGain.gain.exponentialRampToValueAtTime(c.vol * 0.45, t0 + 0.012);
+      nGain.gain.exponentialRampToValueAtTime(0.001, tEnd);
+
+      noise.connect(nFilter);
+      nFilter.connect(nGain);
+      nGain.connect(ctx.destination);
+      noise.start(t0);
+      noise.stop(tEnd + 0.01);
+    }
+
+    setTimeout(() => ctx.close().catch(() => {}), 700);
   } catch {
     // 浏览器未交互前可能静音，忽略即可
   }
@@ -407,7 +469,7 @@ function urlBase64ToUint8Array(base64String) {
 
 async function refreshPushStatusUI() {
   if (els.toggleSoundBtn) {
-    els.toggleSoundBtn.textContent = `提示音：${state.prefs.soundEnabled ? '开' : '关'}`;
+    els.toggleSoundBtn.textContent = `🐦 喜鹊提示音：${state.prefs.soundEnabled ? '开' : '关'}`;
   }
 
   let statusText = '锁屏推送：未开启';
