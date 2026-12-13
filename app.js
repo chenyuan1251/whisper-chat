@@ -811,7 +811,7 @@ async function decryptMessageObject(msg, roomId) {
 function updateHeaderUI() {
   if (!state.session) return;
   renderAvatarInto(els.headerAvatar, state.session.avatar);
-  els.headerRoomName.textContent = `暗号 · ${state.session.roomId}`;
+  els.headerRoomName.textContent = '小窝';
   els.headerSubtitle.textContent = `当前身份：${state.session.nickname}`;
   if (els.syncBadge) {
     if (isCloudEnabled()) {
@@ -822,7 +822,7 @@ function updateHeaderUI() {
       els.syncBadge.className = 'sync-badge local';
     }
   }
-  els.currentSessionInfo.textContent = `${state.session.nickname} ｜ 房间暗号：${state.session.roomId}`;
+  els.currentSessionInfo.textContent = `${state.session.nickname} · 暗号已隐藏`;
 }
 
 function mergeMessages(incomingList) {
@@ -1864,14 +1864,12 @@ function bindEvents() {
   });
 
   els.copyInviteBtn.addEventListener('click', async () => {
-    if (!state.session) return;
-    const url = new URL(window.location.href);
-    url.searchParams.set('room', state.session.roomId);
+    const cleanUrl = `${window.location.origin}${window.location.pathname}`;
     try {
-      await navigator.clipboard.writeText(url.toString());
-      showToast('邀请链接已复制，直接发给对方即可');
+      await navigator.clipboard.writeText(cleanUrl);
+      showToast('已复制纯网址（不含房间暗号）');
     } catch {
-      showToast(`请手动分享房间暗号：${state.session.roomId}`);
+      showToast('复制失败，请手动复制浏览器地址');
     }
   });
 
