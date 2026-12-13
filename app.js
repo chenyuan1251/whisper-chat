@@ -7,6 +7,7 @@ const DEFAULT_CLOUD_CONFIG = {
 const STORAGE_KEYS = {
   SESSION: 'whisper_chat_session_v1',
   LAST_PROFILE: 'whisper_chat_last_profile_v1',
+  ROOM_MEMBERSHIP: 'whisper_chat_room_membership_v1',
   CLOUD: 'whisper_chat_cloud_v1',
   CLOUD_DISABLED: 'whisper_chat_cloud_disabled_v1',
   PREFS: 'whisper_chat_prefs_v1',
@@ -1786,6 +1787,9 @@ function bindEvents() {
     state.session.avatar = editingAvatar;
     state.session.nickname = newNickname;
     selectedAvatar = editingAvatar;
+    if (state.session.cloudRoomId) {
+      saveRoomSenderId(state.session.cloudRoomId, state.session.senderId);
+    }
     saveJSON(STORAGE_KEYS.SESSION, state.session);
     saveJSON(STORAGE_KEYS.LAST_PROFILE, {
       nickname: state.session.nickname,
@@ -1798,7 +1802,19 @@ function bindEvents() {
     showToast('头像和昵称已更新 ✓');
   });
 
-  // 进入房间
+function getSavedRoomSenderId(cloudRoomId) {
+  const map = loadJSON(STORAGE_KEYS.ROOM_MEMBERSHIP) || {};
+  return map[cloudRoomId] || '';
+}
+
+function saveRoomSenderId(cloudRoomId, senderId) {
+  if (!cloudRoomId || !senderId) return;
+  const map = loadJSON(STORAGE_KEYS.ROOM_MEMBERSHIP) || {};
+  map[cloudRoomId] = senderId;
+  saveJSON(STORAGE_KEYS.ROOM_MEMBERSHIP, map);
+}
+
+// 进入房间
   els.enterForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     const nickname = els.nicknameInput.value.trim();
@@ -1808,14 +1824,17 @@ function bindEvents() {
       return;
     }
 
-    const senderId = deriveStableSenderId(roomId, nickname);
     const cloudRoomId = await deriveCloudRoomId(roomId);
+    // 优先沿用本机在该房间已绑定的成员 ID，改昵称后退出重进也不会占新名额
+    const senderId = getSavedRoomSenderId(cloudRoomId) || deriveStableSenderId(roomId, nickname);
 
     const joinCheck = await verifyAndJoinCloudRoom(cloudRoomId, senderId);
     if (!joinCheck.allowed) {
       showToast('该小窝已满员（仅限 2 人进入）🔒', 3500);
       return;
     }
+
+    saveRoomSenderId(cloudRoomId, senderId);
 
     state.session = {
       senderId,
