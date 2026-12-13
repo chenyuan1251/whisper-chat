@@ -291,7 +291,7 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: calc(12px + var(--safe-top)) 14px 12px;
+  padding: calc(24px + var(--safe-top)) 14px 12px;
   background: var(--bg-elevated);
   border-bottom: 1px solid var(--border);
   z-index: 10;

@@ -730,7 +730,7 @@ function updateHeaderUI() {
   els.headerRoomName.textContent = `暗号 · ${state.session.roomId}`;
   els.headerSubtitle.textContent = `当前身份：${state.session.nickname}`;
   if (isCloudEnabled()) {
-    els.syncBadge.textContent = '🔒 端到端加密';
+    els.syncBadge.textContent = '🔒 加密';
     els.syncBadge.className = 'sync-badge cloud';
   } else {
     els.syncBadge.textContent = '本地体验';
@@ -1636,8 +1636,15 @@ function bindEvents() {
     enterChatView();
   });
 
-  // 发送文字 & 取消引用
+  // 发送文字 & 取消引用（阻止发送按钮抢走焦点，避免 iPhone 键盘每次发送后自动收起）
   els.cancelReplyBtn.addEventListener('click', () => setReplyTarget(null));
+  els.sendBtn.addEventListener('mousedown', (e) => e.preventDefault());
+  els.sendBtn.addEventListener('touchstart', (e) => {
+    if (document.activeElement === els.messageInput) {
+      e.preventDefault();
+      handleSendText();
+    }
+  }, { passive: false });
   els.sendBtn.addEventListener('click', handleSendText);
   els.messageInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
