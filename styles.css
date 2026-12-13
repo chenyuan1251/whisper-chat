@@ -292,9 +292,7 @@ html, body {
   align-items: center;
   justify-content: space-between;
   padding: calc(12px + var(--safe-top)) 14px 12px;
-  background: rgba(255, 253, 249, 0.88);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: var(--bg-elevated);
   border-bottom: 1px solid var(--border);
   z-index: 10;
 }
@@ -767,9 +765,7 @@ html, body {
   align-items: flex-end;
   gap: 8px;
   padding: 10px 12px calc(10px + var(--safe-bottom));
-  background: rgba(255, 253, 249, 0.95);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: var(--bg-elevated);
   border-top: 1px solid var(--border);
   flex-shrink: 0;
 }
