@@ -55,6 +55,7 @@ const els = {
   chatView: document.getElementById('chat-view'),
   enterForm: document.getElementById('enter-form'),
   nicknameInput: document.getElementById('nickname-input'),
+  passcodeInput: document.getElementById('passcode-input'),
   roomInput: document.getElementById('room-input'),
   avatarPicker: document.getElementById('avatar-picker'),
   authAvatarPreview: document.getElementById('auth-avatar-preview'),
@@ -741,6 +742,22 @@ const E2EE_MEDIA_PREFIX = 'encmedia:v1:';
 const roomCryptoKeyCache = new Map();
 const cloudRoomIdCache = new Map();
 const decryptedMediaCache = new Map(); // encryptedMediaRef -> Promise<objectUrl>
+
+// 按房间暗号 + 个人专属密码生成跨设备永久唯一 ID（不可逆 SHA-256，与昵称彻底解耦）
+async function derivePermanentMemberId(roomId, passcode) {
+  const normalizedRoom = (roomId || '').trim();
+  const normalizedPass = (passcode || '').trim();
+  if (window.crypto && window.crypto.subtle) {
+    const data = new TextEncoder().encode(`whisper-member-v2:${normalizedRoom}::${normalizedPass}`);
+    const hashBuf = await window.crypto.subtle.digest('SHA-256', data);
+    const hex = Array.from(new Uint8Array(hashBuf))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('')
+      .slice(0, 20);
+    return `id_${hex}`;
+  }
+  return deriveStableSenderId(normalizedRoom, normalizedPass);
+}
 
 // 将明文房间暗号做不可逆 SHA-256 哈希，云端只存哈希值，绝不存明文暗号
 async function deriveCloudRoomId(rawRoomId) {
@@ -1803,6 +1820,7 @@ function leaveChatTemporarily() {
       roomId: state.session.roomId,
     });
     els.nicknameInput.value = state.session.nickname;
+    if (els.passcodeInput) els.passcodeInput.value = '';
     els.roomInput.value = '';
     els.roomInput.placeholder = '输入房间暗号即可回到聊天记录';
   }
@@ -1931,15 +1949,16 @@ function saveRoomSenderId(cloudRoomId, senderId) {
   els.enterForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     const nickname = els.nicknameInput.value.trim();
+    const passcode = els.passcodeInput ? els.passcodeInput.value.trim() : '';
     const roomId = els.roomInput.value.trim();
-    if (!nickname || !roomId) {
-      showToast('请填写昵称和房间暗号');
+    if (!nickname || !passcode || !roomId) {
+      showToast('请填写昵称、个人专属密码和房间暗号');
       return;
     }
 
     const cloudRoomId = await deriveCloudRoomId(roomId);
-    // 优先沿用本机在该房间已绑定的成员 ID，改昵称后退出重进也不会占新名额
-    const senderId = getSavedRoomSenderId(cloudRoomId) || deriveStableSenderId(roomId, nickname);
+    // 用「房间暗号 + 个人专属密码」生成跨设备永久唯一 ID，换新手机/改昵称永远是同一个 ID
+    const senderId = await derivePermanentMemberId(roomId, passcode);
 
     const joinCheck = await verifyAndJoinCloudRoom(cloudRoomId, senderId);
     if (!joinCheck.allowed) {

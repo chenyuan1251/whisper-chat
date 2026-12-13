@@ -26,8 +26,14 @@
 
         <form id="enter-form" class="auth-form">
           <div class="field-group">
-            <label for="nickname-input">我的昵称</label>
+            <label for="nickname-input">我的昵称（随时可改）</label>
             <input id="nickname-input" type="text" placeholder="比如：老婆 / 老公" maxlength="16" required />
+          </div>
+
+          <div class="field-group">
+            <label for="passcode-input">我的专属密码（固定个人 ID）</label>
+            <input id="passcode-input" type="password" placeholder="自己设一个固定密码，换手机靠它认出你" maxlength="32" required />
+            <span class="field-hint">仅用于本机生成永久 ID，绝不上传云端；换新设备输它即可认回身份</span>
           </div>
 
           <div class="field-group">
@@ -51,8 +57,8 @@
 
           <div class="field-group">
             <label for="room-input">专属房间暗号</label>
-            <input id="room-input" type="text" placeholder="输入你们约定的暗号，如：xiaowo520" maxlength="32" required />
-            <span class="field-hint">双方输入相同暗号即可进入同一个私密聊天室</span>
+            <input id="room-input" type="password" placeholder="输入你们约定的暗号（自动星号隐藏）" maxlength="32" required />
+            <span class="field-hint">双方输入相同暗号即可进入同一个加密房间（限 2 人）</span>
           </div>
 
           <button type="submit" class="primary-btn">进入我们的小窝</button>
@@ -270,7 +276,7 @@
             <div class="settings-row">
               <div class="settings-row-info">
                 <span class="settings-row-label">刷新到最新版</span>
-                <span class="settings-row-sub">当前版本 v28</span>
+                <span class="settings-row-sub">当前版本 v29</span>
               </div>
               <button type="button" id="force-update-btn" class="chip-btn">检查更新</button>
             </div>
