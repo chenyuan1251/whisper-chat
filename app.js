@@ -1,7 +1,7 @@
 const DEFAULT_CLOUD_CONFIG = {
   url: 'https://kvnukkeapwjzpyocpyxt.supabase.co',
   key: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imt2bnVra2VhcHdqenB5b2NweXh0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcxMzQ1ODcsImV4cCI6MjExMjcxMDU4N30.bgjFHLsXKz3c8e9-HTiqkFuKWHVLAmFp2gEHEnQs2YQ',
-  vapidPublicKey: '',
+  vapidPublicKey: 'BDeUH1fI46m9x6JxjFq944yCjTwbP7UJM1_QTtH-1ehQ4deHeIF5wf33smJuCQcBVthzPmeDHUNPwTOnazv1sOw',
 };
 
 const STORAGE_KEYS = {
@@ -377,7 +377,7 @@ function isCloudEnabled() {
   return Boolean(state.cloud && state.cloud.url && state.cloud.key);
 }
 
-// 喜鹊「喳-喳-喳」清脆叫声（纯 Web Audio API 合成，零外链音频、iPhone 兼容）
+// 喜鹊「喳-喳-喳」清脆叫声（纯 Web Audio API 合成，零外链音频、iPhone 外放清晰响亮）
 function playSoftChime() {
   if (!state.prefs.soundEnabled) return;
   try {
@@ -386,15 +386,20 @@ function playSoftChime() {
     const ctx = new AudioCtx();
     const now = ctx.currentTime;
 
-    // 模拟喜鹊标志性的三连短促「喳-喳-喳」
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.setValueAtTime(-10, now);
+    compressor.ratio.setValueAtTime(6, now);
+    compressor.connect(ctx.destination);
+
+    // 模拟喜鹊标志性的三连短促「喳-喳-喳」（放大音量适配手机外放）
     const chirps = [
-      { offset: 0.0, dur: 0.095, fStart: 2300, fPeak: 3500, fEnd: 2550, vol: 0.11 },
-      { offset: 0.145, dur: 0.09, fStart: 2450, fPeak: 3650, fEnd: 2650, vol: 0.12 },
-      { offset: 0.285, dur: 0.115, fStart: 2250, fPeak: 3400, fEnd: 2350, vol: 0.10 },
+      { offset: 0.0, dur: 0.105, fStart: 2150, fPeak: 3350, fEnd: 2400, vol: 0.65 },
+      { offset: 0.155, dur: 0.10, fStart: 2300, fPeak: 3500, fEnd: 2500, vol: 0.72 },
+      { offset: 0.305, dur: 0.125, fStart: 2100, fPeak: 3250, fEnd: 2250, vol: 0.62 },
     ];
 
     // 预生成一小段白噪声，用于模拟喜鹊叫声中清脆略带砂感的「喳」音色
-    const noiseLen = Math.floor(ctx.sampleRate * 0.14);
+    const noiseLen = Math.floor(ctx.sampleRate * 0.15);
     const noiseBuf = ctx.createBuffer(1, noiseLen, ctx.sampleRate);
     const noiseData = noiseBuf.getChannelData(0);
     for (let i = 0; i < noiseLen; i += 1) {
@@ -403,10 +408,10 @@ function playSoftChime() {
 
     for (const c of chirps) {
       const t0 = now + c.offset;
-      const tMid = t0 + c.dur * 0.35;
+      const tMid = t0 + c.dur * 0.36;
       const tEnd = t0 + c.dur;
 
-      // 主音调 + 轻微快速调频（产生喜鹊特有的清亮颤音）
+      // 主音调 + 快速调频（产生喜鹊特有的清亮颤音）
       const osc = ctx.createOscillator();
       const mod = ctx.createOscillator();
       const modGain = ctx.createGain();
@@ -419,48 +424,48 @@ function playSoftChime() {
       osc.frequency.exponentialRampToValueAtTime(c.fEnd, tEnd);
 
       mod.type = 'sine';
-      mod.frequency.setValueAtTime(68, t0);
-      modGain.gain.setValueAtTime(240, t0);
+      mod.frequency.setValueAtTime(66, t0);
+      modGain.gain.setValueAtTime(260, t0);
       mod.connect(modGain);
       modGain.connect(osc.frequency);
 
       filter.type = 'bandpass';
-      filter.frequency.setValueAtTime(2900, t0);
-      filter.Q.setValueAtTime(2.6, t0);
+      filter.frequency.setValueAtTime(2800, t0);
+      filter.Q.setValueAtTime(1.6, t0);
 
       gain.gain.setValueAtTime(0.001, t0);
-      gain.gain.exponentialRampToValueAtTime(c.vol, t0 + 0.014);
+      gain.gain.exponentialRampToValueAtTime(c.vol, t0 + 0.015);
       gain.gain.exponentialRampToValueAtTime(0.001, tEnd);
 
       osc.connect(filter);
       filter.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(compressor);
 
       osc.start(t0);
       mod.start(t0);
       osc.stop(tEnd + 0.01);
       mod.stop(tEnd + 0.01);
 
-      // 叠加轻柔带通噪声，增强「喳」的逼真鸟鸣质感
+      // 叠加带通噪声，增强「喳」的逼真鸟鸣质感
       const noise = ctx.createBufferSource();
       noise.buffer = noiseBuf;
       const nFilter = ctx.createBiquadFilter();
       nFilter.type = 'bandpass';
-      nFilter.frequency.setValueAtTime(3200, t0);
-      nFilter.Q.setValueAtTime(3.2, t0);
+      nFilter.frequency.setValueAtTime(3100, t0);
+      nFilter.Q.setValueAtTime(2.0, t0);
       const nGain = ctx.createGain();
       nGain.gain.setValueAtTime(0.001, t0);
-      nGain.gain.exponentialRampToValueAtTime(c.vol * 0.45, t0 + 0.012);
+      nGain.gain.exponentialRampToValueAtTime(c.vol * 0.5, t0 + 0.012);
       nGain.gain.exponentialRampToValueAtTime(0.001, tEnd);
 
       noise.connect(nFilter);
       nFilter.connect(nGain);
-      nGain.connect(ctx.destination);
+      nGain.connect(compressor);
       noise.start(t0);
       noise.stop(tEnd + 0.01);
     }
 
-    setTimeout(() => ctx.close().catch(() => {}), 700);
+    setTimeout(() => ctx.close().catch(() => {}), 800);
   } catch {
     // 浏览器未交互前可能静音，忽略即可
   }
@@ -1661,9 +1666,14 @@ function init() {
   const cloudDisabled = localStorage.getItem(STORAGE_KEYS.CLOUD_DISABLED) === '1';
   const savedCloud = loadJSON(STORAGE_KEYS.CLOUD);
   if (!cloudDisabled) {
-    state.cloud = savedCloud && savedCloud.url && savedCloud.key
-      ? savedCloud
-      : { ...DEFAULT_CLOUD_CONFIG };
+    if (savedCloud && savedCloud.url && savedCloud.key) {
+      state.cloud = {
+        ...savedCloud,
+        vapidPublicKey: savedCloud.vapidPublicKey || DEFAULT_CLOUD_CONFIG.vapidPublicKey,
+      };
+    } else {
+      state.cloud = { ...DEFAULT_CLOUD_CONFIG };
+    }
   } else {
     state.cloud = null;
   }
