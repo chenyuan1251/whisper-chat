@@ -10,14 +10,24 @@ const STORAGE_KEYS = {
   CLOUD: 'whisper_chat_cloud_v1',
   CLOUD_DISABLED: 'whisper_chat_cloud_disabled_v1',
   PREFS: 'whisper_chat_prefs_v1',
+  STICKERS: 'whisper_chat_stickers_v1',
   MESSAGES_PREFIX: 'whisper_chat_msgs_v1_',
   RECEIPTS_PREFIX: 'whisper_chat_receipts_v1_',
 };
+
+const BUILTIN_EMOJIS = [
+  '❤️', '🥰', '😘', '😍', '🥹', '😊', '😂', '🤣',
+  '🫂', '🤗', '🫶', '💕', '💖', '🌹', '🌷', '✨',
+  '🥺', '😭', '😤', '😡', '😴', '🥱', '🤒', '🤕',
+  '👍', '👌', '🙏', '🎉', '🎂', '🍜', '☕', '🌙',
+];
 
 const state = {
   session: null, // { senderId, nickname, avatar, roomId }
   cloud: null,   // { url, key, vapidPublicKey }
   prefs: { soundEnabled: true },
+  stickers: [],  // [{ id, url }]
+  emojiPanelOpen: false,
   pushSubscribed: false,
   messages: [],
   readReceipts: {}, // { [readerId]: isoTimestamp }
@@ -64,6 +74,12 @@ const els = {
   messageInput: document.getElementById('message-input'),
   sendBtn: document.getElementById('send-btn'),
   imageInput: document.getElementById('image-input'),
+  toggleEmojiBtn: document.getElementById('toggle-emoji-btn'),
+  emojiPanel: document.getElementById('emoji-panel'),
+  emojiTabContent: document.getElementById('emoji-tab-content'),
+  stickersTabContent: document.getElementById('stickers-tab-content'),
+  stickerGrid: document.getElementById('sticker-grid'),
+  stickerFileInput: document.getElementById('sticker-file-input'),
   toggleVoiceBtn: document.getElementById('toggle-voice-btn'),
   voiceIcon: document.getElementById('voice-icon'),
   keyboardIcon: document.getElementById('keyboard-icon'),
@@ -125,7 +141,7 @@ function syncAvatarPickerSelection(pickerEl, avatarVal) {
   });
 }
 
-function cropAvatarImage(file, size = 180, quality = 0.82) {
+function cropAvatarImage(file, size = 480, quality = 0.85) {
   return new Promise((resolve, reject) => {
     const img = new Image();
     const url = URL.createObjectURL(file);
@@ -720,6 +736,15 @@ function renderMessages({ scrollToBottom = true } = {}) {
     avatarEl.className = 'msg-avatar';
     const displayAvatar = isMe && state.session ? state.session.avatar : (msg.sender_avatar || '🌷');
     renderAvatarInto(avatarEl, displayAvatar);
+    avatarEl.title = '点击查看头像大图';
+    avatarEl.addEventListener('click', () => {
+      if (isImageAvatar(displayAvatar)) {
+        els.lightboxImg.src = displayAvatar;
+        els.imageLightbox.classList.remove('hidden');
+      } else {
+        showToast(`当前使用的是表情头像 ${displayAvatar}`);
+      }
+    });
 
     const wrap = document.createElement('div');
     wrap.className = 'msg-content-wrap';
@@ -1092,17 +1117,127 @@ async function handleImageSelected(event) {
 
   try {
     showToast('正在处理图片...');
-    const compressedBlob = await compressImage(file);
     let mediaUrl;
-    if (isCloudEnabled()) {
-      mediaUrl = await uploadMediaToSupabase(compressedBlob, 'jpg');
+    if (file.type === 'image/gif') {
+      if (isCloudEnabled()) {
+        mediaUrl = await uploadMediaToSupabase(file, 'gif');
+      } else {
+        mediaUrl = await blobToDataURL(file);
+      }
     } else {
-      mediaUrl = await blobToDataURL(compressedBlob);
+      const compressedBlob = await compressImage(file);
+      if (isCloudEnabled()) {
+        mediaUrl = await uploadMediaToSupabase(compressedBlob, 'jpg');
+      } else {
+        mediaUrl = await blobToDataURL(compressedBlob);
+      }
     }
     await sendMessage({ type: 'image', mediaUrl });
   } catch (err) {
     console.error(err);
     showToast(err.message || '图片发送失败');
+  }
+}
+
+// ==================== 表情与自定义表情包 ====================
+function toggleEmojiPanel(forceOpen) {
+  const next = typeof forceOpen === 'boolean' ? forceOpen : !state.emojiPanelOpen;
+  state.emojiPanelOpen = next;
+  els.emojiPanel.classList.toggle('hidden', !next);
+  if (next && state.voiceMode) {
+    setVoiceMode(false);
+  }
+}
+
+function renderEmojiGrid() {
+  els.emojiTabContent.innerHTML = '';
+  for (const emoji of BUILTIN_EMOJIS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'emoji-item';
+    btn.textContent = emoji;
+    btn.addEventListener('click', () => {
+      const input = els.messageInput;
+      input.value = `${input.value}${emoji}`;
+      input.style.height = 'auto';
+      input.style.height = `${Math.min(input.scrollHeight, 112)}px`;
+    });
+    els.emojiTabContent.appendChild(btn);
+  }
+}
+
+function renderStickerGrid() {
+  els.stickerGrid.innerHTML = '';
+
+  const addBtn = document.createElement('button');
+  addBtn.type = 'button';
+  addBtn.className = 'sticker-add-btn';
+  addBtn.innerHTML = '<span>＋</span><span>添加表情包</span>';
+  addBtn.addEventListener('click', () => els.stickerFileInput.click());
+  els.stickerGrid.appendChild(addBtn);
+
+  for (const sticker of state.stickers) {
+    const card = document.createElement('div');
+    card.className = 'sticker-card';
+    const img = document.createElement('img');
+    img.src = sticker.url;
+    img.alt = '表情包';
+    img.loading = 'lazy';
+    card.appendChild(img);
+
+    card.addEventListener('click', () => {
+      sendMessage({ type: 'image', mediaUrl: sticker.url });
+      toggleEmojiPanel(false);
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'sticker-del-btn';
+    delBtn.textContent = '✕';
+    delBtn.title = '删除这个表情包';
+    delBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.stickers = state.stickers.filter((s) => s.id !== sticker.id);
+      saveJSON(STORAGE_KEYS.STICKERS, state.stickers);
+      renderStickerGrid();
+      showToast('已移除表情包');
+    });
+    card.appendChild(delBtn);
+
+    els.stickerGrid.appendChild(card);
+  }
+}
+
+async function handleAddSticker(event) {
+  const file = event.target.files && event.target.files[0];
+  event.target.value = '';
+  if (!file) return;
+
+  try {
+    showToast('正在收藏表情包...');
+    let url;
+    if (file.type === 'image/gif') {
+      if (isCloudEnabled()) {
+        url = await uploadMediaToSupabase(file, 'gif');
+      } else {
+        url = await blobToDataURL(file);
+      }
+    } else {
+      const compressed = await compressImage(file, 512, 0.82);
+      if (isCloudEnabled()) {
+        url = await uploadMediaToSupabase(compressed, 'jpg');
+      } else {
+        url = await blobToDataURL(compressed);
+      }
+    }
+    state.stickers.unshift({ id: generateId(), url });
+    state.stickers = state.stickers.slice(0, 40);
+    saveJSON(STORAGE_KEYS.STICKERS, state.stickers);
+    renderStickerGrid();
+    showToast('已添加到我的表情包 ✓');
+  } catch (err) {
+    console.error(err);
+    showToast('添加表情包失败');
   }
 }
 
@@ -1411,8 +1546,22 @@ function bindEvents() {
     });
   });
 
-  // 图片发送
+  // 图片发送 & 表情包面板
   els.imageInput.addEventListener('change', handleImageSelected);
+  els.toggleEmojiBtn.addEventListener('click', () => toggleEmojiPanel());
+  els.stickerFileInput.addEventListener('change', handleAddSticker);
+  els.messageInput.addEventListener('focus', () => toggleEmojiPanel(false));
+
+  document.querySelectorAll('.emoji-tab').forEach((tabBtn) => {
+    tabBtn.addEventListener('click', () => {
+      const target = tabBtn.dataset.tab;
+      document.querySelectorAll('.emoji-tab').forEach((b) => {
+        b.classList.toggle('active', b === tabBtn);
+      });
+      els.emojiTabContent.classList.toggle('hidden', target !== 'emoji');
+      els.stickersTabContent.classList.toggle('hidden', target !== 'stickers');
+    });
+  });
 
   // 语音条模式
   els.toggleVoiceBtn.addEventListener('click', () => setVoiceMode(!state.voiceMode));
@@ -1520,11 +1669,14 @@ function init() {
   }
   const savedPrefs = loadJSON(STORAGE_KEYS.PREFS);
   if (savedPrefs) state.prefs = { ...state.prefs, ...savedPrefs };
+  state.stickers = loadJSON(STORAGE_KEYS.STICKERS) || [];
   const savedSession = loadJSON(STORAGE_KEYS.SESSION);
   const lastProfile = loadJSON(STORAGE_KEYS.LAST_PROFILE);
   const urlParams = new URLSearchParams(window.location.search);
   const inviteRoom = urlParams.get('room');
 
+  renderEmojiGrid();
+  renderStickerGrid();
   bindEvents();
   refreshPushStatusUI();
 
