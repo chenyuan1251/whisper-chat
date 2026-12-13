@@ -26,7 +26,8 @@ const BUILTIN_EMOJIS = [
 const state = {
   session: null, // { senderId, nickname, avatar, roomId }
   cloud: null,   // { url, key, vapidPublicKey }
-  prefs: { soundEnabled: true },
+  prefs: { soundEnabled: true, autoLeaveOnHide: true },
+  isPickingFile: false,
   stickers: [],  // [{ id, url }]
   emojiPanelOpen: false,
   pushSubscribed: false,
@@ -110,6 +111,7 @@ const els = {
   pushStatusPill: document.getElementById('push-status-pill'),
   enablePushBtn: document.getElementById('enable-push-btn'),
   toggleSoundBtn: document.getElementById('toggle-sound-btn'),
+  toggleAutoLockBtn: document.getElementById('toggle-autolock-btn'),
   supabaseUrlInput: document.getElementById('supabase-url-input'),
   supabaseKeyInput: document.getElementById('supabase-key-input'),
   vapidKeyInput: document.getElementById('vapid-key-input'),
@@ -615,6 +617,11 @@ async function refreshPushStatusUI() {
   if (els.toggleSoundBtn) {
     els.toggleSoundBtn.textContent = state.prefs.soundEnabled ? '已开启' : '已关闭';
     els.toggleSoundBtn.classList.toggle('primary', state.prefs.soundEnabled);
+  }
+  if (els.toggleAutoLockBtn) {
+    const autoOn = state.prefs.autoLeaveOnHide !== false;
+    els.toggleAutoLockBtn.textContent = autoOn ? '已开启' : '已关闭';
+    els.toggleAutoLockBtn.classList.toggle('primary', autoOn);
   }
 
   let statusText = '未开启';
@@ -1944,7 +1951,7 @@ function enterChatView() {
 }
 
 // 临时退出聊天框：隐藏聊天界面、清除自动登录态，但完整保留本地与云端聊天记录
-function leaveChatTemporarily() {
+function leaveChatTemporarily({ silent = false } = {}) {
   reportMyPresence(false, { keepalive: true });
   if (state.isRecording) stopRecording();
   if (state.playingAudio) {
@@ -1954,6 +1961,8 @@ function leaveChatTemporarily() {
   }
   stopSyncLoops();
   closeSettingsModal();
+  toggleEmojiPanel(false);
+  setReplyTarget(null);
 
   if (state.session) {
     saveJSON(STORAGE_KEYS.LAST_PROFILE, {
@@ -1978,7 +1987,9 @@ function leaveChatTemporarily() {
 
   els.chatView.classList.add('hidden');
   els.authView.classList.remove('hidden');
-  showToast('已临时退出，输入暗号随时可回来查看记录');
+  if (!silent) {
+    showToast('已临时退出，输入密码和暗号随时可回来');
+  }
 }
 
 function openSettingsModal() {
@@ -2310,6 +2321,21 @@ function saveRoomSenderId(cloudRoomId, senderId) {
     });
   });
 
+  // 标记正在调用手机相册选图，避免触发切后台自动退出
+  const markFilePicking = () => {
+    state.isPickingFile = true;
+    setTimeout(() => {
+      state.isPickingFile = false;
+    }, 30000);
+  };
+  [els.imageInput, els.authAvatarFile, els.settingsAvatarFile, els.stickerFileInput].forEach((inputEl) => {
+    if (!inputEl) return;
+    inputEl.addEventListener('click', markFilePicking);
+    inputEl.addEventListener('change', () => {
+      state.isPickingFile = false;
+    });
+  });
+
   // 图片发送 & 表情包面板
   els.imageInput.addEventListener('change', handleImageSelected);
   els.toggleEmojiBtn.addEventListener('click', () => toggleEmojiPanel());
@@ -2346,6 +2372,14 @@ function saveRoomSenderId(cloudRoomId, senderId) {
     refreshPushStatusUI();
     if (state.prefs.soundEnabled) playSoftChime();
   });
+  if (els.toggleAutoLockBtn) {
+    els.toggleAutoLockBtn.addEventListener('click', () => {
+      state.prefs.autoLeaveOnHide = state.prefs.autoLeaveOnHide === false;
+      saveJSON(STORAGE_KEYS.PREFS, state.prefs);
+      refreshPushStatusUI();
+      showToast(state.prefs.autoLeaveOnHide ? '已开启：切后台自动退出小窝' : '已关闭切后台自动退出');
+    });
+  }
   els.openSettingsBtn.addEventListener('click', openSettingsModal);
   els.leaveRoomBtn.addEventListener('click', leaveChatTemporarily);
   if (els.openCloudFromAuth) els.openCloudFromAuth.addEventListener('click', openSettingsModal);
@@ -2469,12 +2503,18 @@ function saveRoomSenderId(cloudRoomId, senderId) {
     els.lightboxImg.src = '';
   });
 
-  // 切回前台时立即上报在线并同步，切后台/关页时立即上报离开时间
+  // 切回前台时立即上报在线并同步；切后台/锁屏时上报离开并按设置自动退出小窝
   document.addEventListener('visibilitychange', () => {
     if (!state.session) return;
     if (document.hidden) {
-      reportMyPresence(false, { keepalive: true });
+      if (state.isPickingFile) return;
+      if (state.prefs.autoLeaveOnHide !== false) {
+        leaveChatTemporarily({ silent: true });
+      } else {
+        reportMyPresence(false, { keepalive: true });
+      }
     } else {
+      state.isPickingFile = false;
       reportMyPresence(true);
       markRoomAsRead();
       if (isCloudEnabled()) {
@@ -2484,7 +2524,10 @@ function saveRoomSenderId(cloudRoomId, senderId) {
   });
 
   window.addEventListener('pagehide', () => {
-    if (state.session) {
+    if (!state.session || state.isPickingFile) return;
+    if (state.prefs.autoLeaveOnHide !== false) {
+      leaveChatTemporarily({ silent: true });
+    } else {
       reportMyPresence(false, { keepalive: true });
     }
   });
