@@ -1630,6 +1630,26 @@ function setVoiceMode(enabled) {
 }
 
 // ==================== 页面切换与初始化 ====================
+async function verifyAndJoinCloudRoom(cloudRoomId, memberId) {
+  if (!isCloudEnabled()) return { allowed: true };
+  const baseUrl = state.cloud.url.replace(/\/+$/, '');
+  try {
+    const res = await fetch(`${baseUrl}/rest/v1/rpc/join_private_room`, {
+      method: 'POST',
+      headers: getSupabaseHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        p_room_id: cloudRoomId,
+        p_member_id: memberId,
+      }),
+    });
+    if (!res.ok) return { allowed: true };
+    const data = await res.json();
+    return data && typeof data.allowed === 'boolean' ? data : { allowed: true };
+  } catch {
+    return { allowed: true };
+  }
+}
+
 function enterChatView() {
   els.authView.classList.add('hidden');
   els.chatView.classList.remove('hidden');
@@ -1790,6 +1810,12 @@ function bindEvents() {
 
     const senderId = deriveStableSenderId(roomId, nickname);
     const cloudRoomId = await deriveCloudRoomId(roomId);
+
+    const joinCheck = await verifyAndJoinCloudRoom(cloudRoomId, senderId);
+    if (!joinCheck.allowed) {
+      showToast('该小窝已满员（仅限 2 人进入）🔒', 3500);
+      return;
+    }
 
     state.session = {
       senderId,
