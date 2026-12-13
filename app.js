@@ -33,6 +33,8 @@ const state = {
   messages: [],
   readReceipts: {}, // { [readerId]: isoTimestamp }
   lastMarkedReadAt: null,
+  peerPresence: null, // { is_online, last_seen_at }
+  presenceTimer: null,
   replyTarget: null, // { id, sender_name, type, preview }
   voiceMode: false,
   isRecording: false,
@@ -248,6 +250,93 @@ function formatTime(isoString) {
     date.getDate() === now.getDate();
   if (isSameDay) return `${hh}:${mm}`;
   return `${date.getMonth() + 1}月${date.getDate()}日 ${hh}:${mm}`;
+}
+
+function formatClockOnly(isoString) {
+  const date = new Date(isoString);
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function renderPeerPresenceUI() {
+  if (!els.headerSubtitle || !state.session) return;
+  const p = state.peerPresence;
+  if (!p || !p.last_seen_at) {
+    els.headerSubtitle.innerHTML = `<span class="presence-dot"></span><span>等待对方上线</span>`;
+    return;
+  }
+  const diffMs = Date.now() - new Date(p.last_seen_at).getTime();
+  const isOnline = Boolean(p.is_online) && diffMs < 25000;
+  if (isOnline) {
+    els.headerSubtitle.innerHTML = `<span class="presence-dot online"></span><span>对方在线</span>`;
+  } else {
+    els.headerSubtitle.innerHTML = `<span class="presence-dot"></span><span>最近离开 ${formatTime(p.last_seen_at)}</span>`;
+  }
+}
+
+async function reportMyPresence(isOnline, { keepalive = false } = {}) {
+  if (!state.session) return;
+  const nowIso = new Date().toISOString();
+
+  if (state.channel) {
+    state.channel.postMessage({
+      type: 'presence',
+      payload: { member_id: state.session.senderId, is_online: isOnline, last_seen_at: nowIso },
+    });
+  }
+
+  if (!isCloudEnabled()) return;
+  const baseUrl = state.cloud.url.replace(/\/+$/, '');
+  const cloudRoomId = await getActiveCloudRoomId();
+  if (!cloudRoomId) return;
+
+  try {
+    await fetch(`${baseUrl}/rest/v1/room_presence?on_conflict=room_id,member_id`, {
+      method: 'POST',
+      keepalive,
+      headers: getSupabaseHeaders({
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates,return=minimal',
+      }),
+      body: JSON.stringify({
+        room_id: cloudRoomId,
+        member_id: state.session.senderId,
+        is_online: isOnline,
+        last_seen_at: nowIso,
+        updated_at: nowIso,
+      }),
+    });
+  } catch {
+    // 忽略偶发网络抖动
+  }
+}
+
+async function fetchPeerPresence() {
+  if (!isCloudEnabled() || !state.session) return;
+  const baseUrl = state.cloud.url.replace(/\/+$/, '');
+  const cloudRoomId = await getActiveCloudRoomId();
+  if (!cloudRoomId) return;
+  const params = new URLSearchParams({
+    room_id: `eq.${cloudRoomId}`,
+    member_id: `neq.${state.session.senderId}`,
+    select: 'member_id,is_online,last_seen_at',
+    order: 'last_seen_at.desc',
+    limit: '1',
+  });
+  try {
+    const res = await fetch(`${baseUrl}/rest/v1/room_presence?${params.toString()}`, {
+      headers: getSupabaseHeaders(),
+    });
+    if (!res.ok) return;
+    const rows = await res.json();
+    if (Array.isArray(rows) && rows.length > 0) {
+      state.peerPresence = rows[0];
+    }
+    renderPeerPresenceUI();
+  } catch {
+    // ignore
+  }
 }
 
 function getLocalMessagesKey(roomId) {
@@ -829,7 +918,7 @@ function updateHeaderUI() {
   if (!state.session) return;
   renderAvatarInto(els.headerAvatar, state.session.avatar);
   els.headerRoomName.textContent = '小窝';
-  els.headerSubtitle.textContent = `当前身份：${state.session.nickname}`;
+  renderPeerPresenceUI();
   if (els.syncBadge) {
     if (isCloudEnabled()) {
       els.syncBadge.textContent = '🔒 AES-256 已开启';
@@ -1045,13 +1134,17 @@ function renderMessages({ scrollToBottom = true } = {}) {
 
     wrap.appendChild(bubble);
 
+    const statusEl = document.createElement('div');
+    const clockText = formatClockOnly(msg.created_at);
     if (isMe) {
       const read = isMessageReadByOther(msg);
-      const statusEl = document.createElement('div');
       statusEl.className = `msg-status ${read ? 'read' : ''}`;
-      statusEl.textContent = read ? '✓ 已读' : '未读';
-      wrap.appendChild(statusEl);
+      statusEl.innerHTML = `<span class="msg-time">${clockText}</span> · ${read ? '✓ 已读' : '未读'}`;
+    } else {
+      statusEl.className = 'msg-status';
+      statusEl.textContent = clockText;
     }
+    wrap.appendChild(statusEl);
 
     row.appendChild(avatarEl);
     row.appendChild(wrap);
@@ -1233,12 +1326,17 @@ async function fetchCloudMessages({ full = false } = {}) {
     console.warn('云端同步暂时波动:', err);
   }
   fetchCloudReceipts();
+  fetchPeerPresence();
 }
 
 function stopSyncLoops() {
   if (state.pollTimer) {
     clearInterval(state.pollTimer);
     state.pollTimer = null;
+  }
+  if (state.presenceTimer) {
+    clearInterval(state.presenceTimer);
+    state.presenceTimer = null;
   }
   if (state.channel) {
     state.channel.close();
@@ -1269,9 +1367,22 @@ function startSyncLoops() {
         if (readerId && lastReadAt && mergeReceipts({ [readerId]: lastReadAt })) {
           renderMessages({ scrollToBottom: false });
         }
+      } else if (event.data && event.data.type === 'presence') {
+        const p = event.data.payload;
+        if (p && state.session && p.member_id !== state.session.senderId) {
+          state.peerPresence = p;
+          renderPeerPresenceUI();
+        }
       }
     };
   }
+
+  reportMyPresence(true);
+  state.presenceTimer = setInterval(() => {
+    if (!document.hidden && state.session) {
+      reportMyPresence(true);
+    }
+  }, 10000);
 
   if (isCloudEnabled()) {
     state.lastCloudSyncAt = null;
@@ -1674,6 +1785,7 @@ function enterChatView() {
 
 // 临时退出聊天框：隐藏聊天界面、清除自动登录态，但完整保留本地与云端聊天记录
 function leaveChatTemporarily() {
+  reportMyPresence(false, { keepalive: true });
   if (state.isRecording) stopRecording();
   if (state.playingAudio) {
     state.playingAudio.pause();
@@ -1979,13 +2091,23 @@ function saveRoomSenderId(cloudRoomId, senderId) {
     els.lightboxImg.src = '';
   });
 
-  // 切回前台时立即同步一次并上报已读
+  // 切回前台时立即上报在线并同步，切后台/关页时立即上报离开时间
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && state.session) {
+    if (!state.session) return;
+    if (document.hidden) {
+      reportMyPresence(false, { keepalive: true });
+    } else {
+      reportMyPresence(true);
       markRoomAsRead();
       if (isCloudEnabled()) {
         fetchCloudMessages({ full: false });
       }
+    }
+  });
+
+  window.addEventListener('pagehide', () => {
+    if (state.session) {
+      reportMyPresence(false, { keepalive: true });
     }
   });
 }

@@ -362,6 +362,23 @@ html, body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.presence-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #C4B6AF;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.presence-dot.online {
+  background: #34B36E;
+  box-shadow: 0 0 0 3px rgba(52, 179, 110, 0.18);
 }
 
 .header-actions {
@@ -529,10 +546,15 @@ html, body {
   font-size: 11px;
   padding: 0 4px;
   color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .msg-status.read {
   color: #D46A4C;
+}
+
+.msg-time {
+  color: var(--text-muted);
 }
 
 .msg-meta-row {
