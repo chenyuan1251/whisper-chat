@@ -112,6 +112,15 @@
       <!-- 消息列表 -->
       <main id="message-list" class="message-list" role="log" aria-live="polite"></main>
 
+      <!-- 引用回复预览条 -->
+      <div id="reply-bar" class="reply-bar hidden">
+        <div class="reply-bar-content">
+          <span id="reply-bar-sender" class="reply-bar-sender">回复</span>
+          <span id="reply-bar-text" class="reply-bar-text"></span>
+        </div>
+        <button type="button" id="cancel-reply-btn" class="reply-cancel-btn" aria-label="取消引用">✕</button>
+      </div>
+
       <!-- 底部输入区 -->
       <footer class="composer">
         <button type="button" id="toggle-voice-btn" class="composer-icon-btn" aria-label="切换语音" title="切换语音条 / 文字">

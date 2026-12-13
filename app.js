@@ -22,6 +22,7 @@ const state = {
   messages: [],
   readReceipts: {}, // { [readerId]: isoTimestamp }
   lastMarkedReadAt: null,
+  replyTarget: null, // { id, sender_name, type, preview }
   voiceMode: false,
   isRecording: false,
   mediaRecorder: null,
@@ -56,6 +57,10 @@ const els = {
   leaveRoomBtn: document.getElementById('leave-room-btn'),
 
   messageList: document.getElementById('message-list'),
+  replyBar: document.getElementById('reply-bar'),
+  replyBarSender: document.getElementById('reply-bar-sender'),
+  replyBarText: document.getElementById('reply-bar-text'),
+  cancelReplyBtn: document.getElementById('cancel-reply-btn'),
   messageInput: document.getElementById('message-input'),
   sendBtn: document.getElementById('send-btn'),
   imageInput: document.getElementById('image-input'),
@@ -641,6 +646,44 @@ function mergeMessages(incomingList) {
   return changed;
 }
 
+function getMessagePreviewText(msg) {
+  if (!msg) return '';
+  if (msg.type === 'image') return '[图片]';
+  if (msg.type === 'audio') return `[语音 ${Math.max(1, Math.round(msg.duration || 1))}"]`;
+  return (msg.content || '').replace(/\s+/g, ' ').trim().slice(0, 50) || '[消息]';
+}
+
+function setReplyTarget(msg) {
+  if (!msg) {
+    state.replyTarget = null;
+    els.replyBar.classList.add('hidden');
+    return;
+  }
+  state.replyTarget = {
+    id: msg.id,
+    sender_name: msg.sender_name || '对方',
+    type: msg.type,
+    preview: getMessagePreviewText(msg),
+  };
+  els.replyBarSender.textContent = `回复 ${state.replyTarget.sender_name}`;
+  els.replyBarText.textContent = state.replyTarget.preview;
+  els.replyBar.classList.remove('hidden');
+  if (state.voiceMode) setVoiceMode(false);
+  els.messageInput.focus();
+}
+
+function scrollToQuotedMessage(msgId) {
+  if (!msgId) return;
+  const targetRow = els.messageList.querySelector(`[data-msg-id="${CSS.escape(msgId)}"]`);
+  if (!targetRow) {
+    showToast('原消息不在当前列表范围内');
+    return;
+  }
+  targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  targetRow.classList.add('highlight');
+  setTimeout(() => targetRow.classList.remove('highlight'), 1400);
+}
+
 function renderMessages({ scrollToBottom = true } = {}) {
   const list = els.messageList;
   list.innerHTML = '';
@@ -671,6 +714,7 @@ function renderMessages({ scrollToBottom = true } = {}) {
     const isMe = state.session && msg.sender_id === state.session.senderId;
     const row = document.createElement('div');
     row.className = `msg-row ${isMe ? 'me' : 'other'}`;
+    row.dataset.msgId = msg.id;
 
     const avatarEl = document.createElement('div');
     avatarEl.className = 'msg-avatar';
@@ -690,8 +734,31 @@ function renderMessages({ scrollToBottom = true } = {}) {
     const bubble = document.createElement('div');
     bubble.className = 'msg-bubble';
 
+    // 长按气泡也可快捷引用
+    let pressTimer = null;
+    bubble.addEventListener('touchstart', () => {
+      pressTimer = setTimeout(() => {
+        setReplyTarget(msg);
+      }, 420);
+    }, { passive: true });
+    bubble.addEventListener('touchend', () => clearTimeout(pressTimer));
+    bubble.addEventListener('touchmove', () => clearTimeout(pressTimer));
+
+    if (msg.reply_to && msg.reply_to.preview) {
+      const quoteEl = document.createElement('div');
+      quoteEl.className = 'msg-quote';
+      quoteEl.innerHTML = `<div class="msg-quote-sender"></div><div class="msg-quote-text"></div>`;
+      quoteEl.querySelector('.msg-quote-sender').textContent = msg.reply_to.sender_name || '引用消息';
+      quoteEl.querySelector('.msg-quote-text').textContent = msg.reply_to.preview;
+      quoteEl.addEventListener('click', (e) => {
+        e.stopPropagation();
+        scrollToQuotedMessage(msg.reply_to.id);
+      });
+      bubble.appendChild(quoteEl);
+    }
+
     if (msg.type === 'image') {
-      bubble.classList.add('image-bubble');
+      if (!msg.reply_to) bubble.classList.add('image-bubble');
       const img = document.createElement('img');
       img.className = 'msg-image';
       img.src = msg.media_url;
@@ -708,27 +775,45 @@ function renderMessages({ scrollToBottom = true } = {}) {
         bubble.classList.add('playing');
       }
       const durationSec = Math.max(1, Math.round(msg.duration || 1));
-      bubble.innerHTML = `
+      const voiceWrap = document.createElement('div');
+      voiceWrap.className = 'voice-bubble';
+      voiceWrap.innerHTML = `
         <span class="voice-play-icon">${state.playingMsgId === msg.id ? '⏸' : '▶'}</span>
         <span class="voice-waves">
           <span></span><span></span><span></span><span></span><span></span>
         </span>
         <span class="voice-duration">${durationSec}"</span>
       `;
-      bubble.addEventListener('click', () => togglePlayVoice(msg));
+      voiceWrap.addEventListener('click', () => togglePlayVoice(msg));
+      bubble.classList.remove('voice-bubble');
+      bubble.appendChild(voiceWrap);
     } else {
-      bubble.textContent = msg.content || '';
+      const textEl = document.createElement('div');
+      textEl.textContent = msg.content || '';
+      bubble.appendChild(textEl);
     }
 
     wrap.appendChild(bubble);
+
+    const metaRow = document.createElement('div');
+    metaRow.className = 'msg-meta-row';
 
     if (isMe) {
       const read = isMessageReadByOther(msg);
       const statusEl = document.createElement('div');
       statusEl.className = `msg-status ${read ? 'read' : ''}`;
       statusEl.textContent = read ? '✓ 已读' : '未读';
-      wrap.appendChild(statusEl);
+      metaRow.appendChild(statusEl);
     }
+
+    const replyTrigger = document.createElement('button');
+    replyTrigger.type = 'button';
+    replyTrigger.className = 'msg-reply-trigger';
+    replyTrigger.textContent = '↩ 引用';
+    replyTrigger.addEventListener('click', () => setReplyTarget(msg));
+    metaRow.appendChild(replyTrigger);
+
+    wrap.appendChild(metaRow);
 
     row.appendChild(avatarEl);
     row.appendChild(wrap);
@@ -924,8 +1009,11 @@ async function sendMessage({ type, content = '', mediaUrl = '', duration = 0 }) 
     content,
     media_url: mediaUrl,
     duration,
+    reply_to: state.replyTarget ? { ...state.replyTarget } : null,
     created_at: new Date().toISOString(),
   };
+
+  setReplyTarget(null);
 
   mergeMessages([msg]);
   renderMessages({ scrollToBottom: true });
@@ -1301,7 +1389,8 @@ function bindEvents() {
     enterChatView();
   });
 
-  // 发送文字
+  // 发送文字 & 取消引用
+  els.cancelReplyBtn.addEventListener('click', () => setReplyTarget(null));
   els.sendBtn.addEventListener('click', handleSendText);
   els.messageInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
