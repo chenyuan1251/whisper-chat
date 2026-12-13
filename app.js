@@ -324,6 +324,7 @@ async function markRoomAsRead() {
 
   if (isCloudEnabled()) {
     const baseUrl = state.cloud.url.replace(/\/+$/, '');
+    const cloudRoomId = await getActiveCloudRoomId();
     try {
       await fetch(`${baseUrl}/rest/v1/read_receipts?on_conflict=room_id,reader_id`, {
         method: 'POST',
@@ -332,7 +333,7 @@ async function markRoomAsRead() {
           Prefer: 'resolution=merge-duplicates,return=minimal',
         }),
         body: JSON.stringify({
-          room_id: state.session.roomId,
+          room_id: cloudRoomId,
           reader_id: readerId,
           last_read_at: latestAt,
           updated_at: new Date().toISOString(),
@@ -347,8 +348,9 @@ async function markRoomAsRead() {
 async function fetchCloudReceipts() {
   if (!isCloudEnabled() || !state.session) return;
   const baseUrl = state.cloud.url.replace(/\/+$/, '');
+  const cloudRoomId = await getActiveCloudRoomId();
   const params = new URLSearchParams({
-    room_id: `eq.${state.session.roomId}`,
+    room_id: `eq.${cloudRoomId}`,
     select: 'reader_id,last_read_at',
   });
   try {
@@ -538,12 +540,13 @@ async function refreshPushStatusUI() {
 async function savePushSubscriptionToSupabase(subscription) {
   if (!isCloudEnabled() || !state.session) return;
   const baseUrl = state.cloud.url.replace(/\/+$/, '');
+  const cloudRoomId = await getActiveCloudRoomId();
   const json = subscription.toJSON();
   const payload = {
     endpoint: json.endpoint,
-    room_id: state.session.roomId,
+    room_id: cloudRoomId,
     sender_id: state.session.senderId,
-    nickname: state.session.nickname,
+    nickname: 'member',
     p256dh: json.keys && json.keys.p256dh ? json.keys.p256dh : '',
     auth: json.keys && json.keys.auth ? json.keys.auth : '',
     updated_at: new Date().toISOString(),
@@ -610,22 +613,15 @@ async function enablePushNotifications() {
 async function triggerCloudPush(msg) {
   if (!isCloudEnabled() || !state.cloud.vapidPublicKey) return;
   const baseUrl = state.cloud.url.replace(/\/+$/, '');
-  const preview =
-    msg.type === 'image'
-      ? '[图片]'
-      : msg.type === 'audio'
-        ? `[语音 ${Math.max(1, Math.round(msg.duration || 1))}\"]`
-        : (msg.content || '').slice(0, 60);
+  const cloudRoomId = await getActiveCloudRoomId();
 
   try {
     await fetch(`${baseUrl}/functions/v1/send-push`, {
       method: 'POST',
       headers: getSupabaseHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
-        roomId: msg.room_id,
+        roomId: cloudRoomId,
         senderId: msg.sender_id,
-        title: `${isImageAvatar(msg.sender_avatar) ? '💌' : (msg.sender_avatar || '💌')} ${msg.sender_name || '小窝'}`,
-        body: preview || '发来一条新消息',
       }),
     });
   } catch {
@@ -636,7 +632,36 @@ async function triggerCloudPush(msg) {
 const E2EE_PREFIX = 'enc:v1:';
 const E2EE_MEDIA_PREFIX = 'encmedia:v1:';
 const roomCryptoKeyCache = new Map();
+const cloudRoomIdCache = new Map();
 const decryptedMediaCache = new Map(); // encryptedMediaRef -> Promise<objectUrl>
+
+// 将明文房间暗号做不可逆 SHA-256 哈希，云端只存哈希值，绝不存明文暗号
+async function deriveCloudRoomId(rawRoomId) {
+  const normalized = (rawRoomId || '').trim();
+  if (!normalized) return '';
+  if (cloudRoomIdCache.has(normalized)) return cloudRoomIdCache.get(normalized);
+  if (window.crypto && window.crypto.subtle) {
+    const data = new TextEncoder().encode(`whisper-room-hash-v1:${normalized}`);
+    const hashBuf = await window.crypto.subtle.digest('SHA-256', data);
+    const hex = Array.from(new Uint8Array(hashBuf))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('')
+      .slice(0, 28);
+    const hashed = `rm_${hex}`;
+    cloudRoomIdCache.set(normalized, hashed);
+    return hashed;
+  }
+  return `rm_${deriveStableSenderId(normalized, 'room')}`;
+}
+
+async function getActiveCloudRoomId() {
+  if (!state.session) return '';
+  if (!state.session.cloudRoomId) {
+    state.session.cloudRoomId = await deriveCloudRoomId(state.session.roomId);
+    saveJSON(STORAGE_KEYS.SESSION, state.session);
+  }
+  return state.session.cloudRoomId;
+}
 
 async function encryptBlobForRoom(blob, roomId) {
   const key = await getRoomCryptoKey(roomId);
@@ -1089,7 +1114,8 @@ async function uploadMediaToSupabase(blob, ext, { encrypt = true } = {}) {
     }
   }
 
-  const path = `${encodeURIComponent(state.session.roomId)}/${Date.now()}_${Math.random()
+  const cloudRoomId = await getActiveCloudRoomId();
+  const path = `${encodeURIComponent(cloudRoomId)}/${Date.now()}_${Math.random()
     .toString(36)
     .slice(2, 8)}.${uploadExt}`;
 
@@ -1113,14 +1139,15 @@ async function uploadMediaToSupabase(blob, ext, { encrypt = true } = {}) {
 
 async function pushMessageToSupabase(msg) {
   const baseUrl = state.cloud.url.replace(/\/+$/, '');
-  const payload = { ...msg };
+  const cloudRoomId = await getActiveCloudRoomId();
+  const payload = { ...msg, room_id: cloudRoomId };
   if (payload.content) {
-    payload.content = await encryptTextForRoom(payload.content, payload.room_id);
+    payload.content = await encryptTextForRoom(payload.content, state.session.roomId);
   }
   if (payload.reply_to && payload.reply_to.preview) {
     payload.reply_to = {
       ...payload.reply_to,
-      preview: await encryptTextForRoom(payload.reply_to.preview, payload.room_id),
+      preview: await encryptTextForRoom(payload.reply_to.preview, state.session.roomId),
     };
   }
 
@@ -1142,8 +1169,9 @@ async function pushMessageToSupabase(msg) {
 async function fetchCloudMessages({ full = false } = {}) {
   if (!isCloudEnabled() || !state.session) return;
   const baseUrl = state.cloud.url.replace(/\/+$/, '');
+  const cloudRoomId = await getActiveCloudRoomId();
   const params = new URLSearchParams({
-    room_id: `eq.${state.session.roomId}`,
+    room_id: `eq.${cloudRoomId}`,
     order: 'created_at.asc',
     limit: '150',
   });
@@ -1582,6 +1610,15 @@ function enterChatView() {
   renderMessages({ scrollToBottom: true });
   startSyncLoops();
   markRoomAsRead();
+  // 如果已开启过锁屏推送，静默把订阅同步到最新哈希 room_id
+  if (isCloudEnabled() && 'serviceWorker' in navigator && 'PushManager' in window) {
+    navigator.serviceWorker.ready
+      .then((reg) => reg.pushManager.getSubscription())
+      .then((sub) => {
+        if (sub) return savePushSubscriptionToSupabase(sub);
+      })
+      .catch(() => {});
+  }
 }
 
 // 临时退出聊天框：隐藏聊天界面、清除自动登录态，但完整保留本地与云端聊天记录
@@ -1711,7 +1748,7 @@ function bindEvents() {
   });
 
   // 进入房间
-  els.enterForm.addEventListener('submit', (e) => {
+  els.enterForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     const nickname = els.nicknameInput.value.trim();
     const roomId = els.roomInput.value.trim();
@@ -1721,12 +1758,14 @@ function bindEvents() {
     }
 
     const senderId = deriveStableSenderId(roomId, nickname);
+    const cloudRoomId = await deriveCloudRoomId(roomId);
 
     state.session = {
       senderId,
       nickname,
       avatar: selectedAvatar,
       roomId,
+      cloudRoomId,
     };
     saveJSON(STORAGE_KEYS.SESSION, state.session);
     saveJSON(STORAGE_KEYS.LAST_PROFILE, {
