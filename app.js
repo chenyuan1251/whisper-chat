@@ -38,6 +38,7 @@ const state = {
   lastMarkedReadAt: null,
   peerPresence: null, // { is_online, last_seen_at }
   presenceTimer: null,
+  currentWallpaperRef: '',
   replyTarget: null, // { id, sender_name, type, preview }
   editingMsg: null,  // 正在编辑的消息对象
   actionMenuMsg: null, // 长按操作菜单当前选中的消息
@@ -1634,6 +1635,7 @@ async function fetchCloudMessages({ full = false } = {}) {
   }
   fetchCloudReceipts();
   fetchPeerPresence();
+  fetchCloudWallpaper();
 }
 
 function stopSyncLoops() {
@@ -2108,16 +2110,67 @@ function resetIdleLockTimer() {
   }, IDLE_LOCK_MS);
 }
 
-function applyChatWallpaper(dataUrl) {
+async function applyChatWallpaper(mediaRef) {
   if (!els.messageList) return;
-  if (dataUrl) {
-    els.messageList.style.backgroundImage = `linear-gradient(rgba(250, 246, 241, 0.42), rgba(250, 246, 241, 0.42)), url("${dataUrl}")`;
-    els.messageList.classList.add('has-wallpaper');
-    if (els.wallpaperStatusSub) els.wallpaperStatusSub.textContent = '已设置自定义背景';
-  } else {
+  state.currentWallpaperRef = mediaRef || '';
+  if (!mediaRef) {
     els.messageList.style.backgroundImage = '';
     els.messageList.classList.remove('has-wallpaper');
     if (els.wallpaperStatusSub) els.wallpaperStatusSub.textContent = '默认暖米色';
+    return;
+  }
+  try {
+    const roomId = state.session ? state.session.roomId : '';
+    const displayUrl = mediaRef.startsWith(E2EE_MEDIA_PREFIX) && roomId
+      ? await resolveMediaUrl(mediaRef, roomId)
+      : mediaRef;
+    els.messageList.style.backgroundImage = `linear-gradient(rgba(250, 246, 241, 0.42), rgba(250, 246, 241, 0.42)), url("${displayUrl}")`;
+    els.messageList.classList.add('has-wallpaper');
+    if (els.wallpaperStatusSub) els.wallpaperStatusSub.textContent = '双方已同步自定义背景';
+  } catch {
+    // 解密失败保持默认背景
+  }
+}
+
+async function saveCloudWallpaper(wallpaperRef) {
+  if (!isCloudEnabled() || !state.session) return;
+  const baseUrl = state.cloud.url.replace(/\/+$/, '');
+  const cloudRoomId = await getActiveCloudRoomId();
+  await fetch(`${baseUrl}/rest/v1/room_settings?on_conflict=room_id`, {
+    method: 'POST',
+    headers: getSupabaseHeaders({
+      'Content-Type': 'application/json',
+      Prefer: 'resolution=merge-duplicates,return=minimal',
+    }),
+    body: JSON.stringify({
+      room_id: cloudRoomId,
+      wallpaper_ref: wallpaperRef || '',
+      updated_at: new Date().toISOString(),
+    }),
+  });
+}
+
+async function fetchCloudWallpaper() {
+  if (!isCloudEnabled() || !state.session) return;
+  const baseUrl = state.cloud.url.replace(/\/+$/, '');
+  const cloudRoomId = await getActiveCloudRoomId();
+  const params = new URLSearchParams({
+    room_id: `eq.${cloudRoomId}`,
+    select: 'wallpaper_ref',
+    limit: '1',
+  });
+  try {
+    const res = await fetch(`${baseUrl}/rest/v1/room_settings?${params.toString()}`, {
+      headers: getSupabaseHeaders(),
+    });
+    if (!res.ok) return;
+    const rows = await res.json();
+    const nextRef = (Array.isArray(rows) && rows[0] && rows[0].wallpaper_ref) || '';
+    if (nextRef !== state.currentWallpaperRef) {
+      applyChatWallpaper(nextRef);
+    }
+  } catch {
+    // ignore
   }
 }
 
@@ -2580,29 +2633,41 @@ function saveRoomSenderId(cloudRoomId, senderId) {
     });
   });
 
-  // 自定义聊天背景图（仅存本机，不上传云端）
+  // 双人同步加密聊天背景（端到端加密上传，双方实时同步）
   if (els.wallpaperFileInput) {
     els.wallpaperFileInput.addEventListener('change', async (e) => {
       const file = e.target.files && e.target.files[0];
       e.target.value = '';
       if (!file) return;
       try {
-        showToast('正在设置聊天背景...');
-        const compressed = await compressImage(file, 1080, 0.76);
-        const dataUrl = await blobToDataURL(compressed);
-        localStorage.setItem(STORAGE_KEYS.WALLPAPER, dataUrl);
-        applyChatWallpaper(dataUrl);
-        showToast('聊天背景已更新 ✓');
-      } catch {
-        showToast('背景设置失败，请换一张小一点的图片');
+        showToast('正在加密并同步聊天背景...');
+        const compressed = await compressImage(file, 1080, 0.78);
+        let wallpaperRef = '';
+        if (isCloudEnabled()) {
+          wallpaperRef = await uploadMediaToSupabase(compressed, 'jpg', { encrypt: true });
+          await saveCloudWallpaper(wallpaperRef);
+        } else {
+          wallpaperRef = await blobToDataURL(compressed);
+          localStorage.setItem(STORAGE_KEYS.WALLPAPER, wallpaperRef);
+        }
+        await applyChatWallpaper(wallpaperRef);
+        showToast('已加密同步到双人聊天背景 ✓');
+      } catch (err) {
+        console.error(err);
+        showToast('背景设置失败，请检查网络后重试');
       }
     });
   }
   if (els.resetWallpaperBtn) {
-    els.resetWallpaperBtn.addEventListener('click', () => {
+    els.resetWallpaperBtn.addEventListener('click', async () => {
       localStorage.removeItem(STORAGE_KEYS.WALLPAPER);
+      try {
+        if (isCloudEnabled()) await saveCloudWallpaper('');
+      } catch {
+        // ignore
+      }
       applyChatWallpaper('');
-      showToast('已恢复默认暖米色背景');
+      showToast('双方已恢复默认暖米色背景');
     });
   }
 
