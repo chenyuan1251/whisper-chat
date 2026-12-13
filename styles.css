@@ -486,6 +486,19 @@ html, body {
   flex-direction: column;
   gap: 14px;
   -webkit-overflow-scrolling: touch;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+.message-list.has-wallpaper .time-divider {
+  background: rgba(255, 253, 249, 0.78);
+  color: var(--text-sub);
+}
+
+.message-list.has-wallpaper .msg-status,
+.message-list.has-wallpaper .msg-sender {
+  text-shadow: 0 1px 3px rgba(255, 253, 249, 0.9);
 }
 
 .empty-state {

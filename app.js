@@ -11,6 +11,7 @@ const STORAGE_KEYS = {
   CLOUD: 'whisper_chat_cloud_v1',
   CLOUD_DISABLED: 'whisper_chat_cloud_disabled_v1',
   PREFS: 'whisper_chat_prefs_v1',
+  WALLPAPER: 'whisper_chat_wallpaper_v1',
   STICKERS: 'whisper_chat_stickers_v1',
   MESSAGES_PREFIX: 'whisper_chat_msgs_v1_',
   RECEIPTS_PREFIX: 'whisper_chat_receipts_v1_',
@@ -113,6 +114,9 @@ const els = {
   switchAccountBtn: document.getElementById('switch-account-btn'),
   pushStatusPill: document.getElementById('push-status-pill'),
   enablePushBtn: document.getElementById('enable-push-btn'),
+  wallpaperFileInput: document.getElementById('wallpaper-file-input'),
+  resetWallpaperBtn: document.getElementById('reset-wallpaper-btn'),
+  wallpaperStatusSub: document.getElementById('wallpaper-status-sub'),
   toggleSoundBtn: document.getElementById('toggle-sound-btn'),
   toggleAutoLockBtn: document.getElementById('toggle-autolock-btn'),
   supabaseUrlInput: document.getElementById('supabase-url-input'),
@@ -2104,6 +2108,19 @@ function resetIdleLockTimer() {
   }, IDLE_LOCK_MS);
 }
 
+function applyChatWallpaper(dataUrl) {
+  if (!els.messageList) return;
+  if (dataUrl) {
+    els.messageList.style.backgroundImage = `linear-gradient(rgba(250, 246, 241, 0.42), rgba(250, 246, 241, 0.42)), url("${dataUrl}")`;
+    els.messageList.classList.add('has-wallpaper');
+    if (els.wallpaperStatusSub) els.wallpaperStatusSub.textContent = '已设置自定义背景';
+  } else {
+    els.messageList.style.backgroundImage = '';
+    els.messageList.classList.remove('has-wallpaper');
+    if (els.wallpaperStatusSub) els.wallpaperStatusSub.textContent = '默认暖米色';
+  }
+}
+
 function enterChatView() {
   els.authView.classList.add('hidden');
   els.chatView.classList.remove('hidden');
@@ -2555,13 +2572,39 @@ function saveRoomSenderId(cloudRoomId, senderId) {
       state.isPickingFile = false;
     }, 30000);
   };
-  [els.imageInput, els.authAvatarFile, els.settingsAvatarFile, els.stickerFileInput].forEach((inputEl) => {
+  [els.imageInput, els.authAvatarFile, els.settingsAvatarFile, els.stickerFileInput, els.wallpaperFileInput].forEach((inputEl) => {
     if (!inputEl) return;
     inputEl.addEventListener('click', markFilePicking);
     inputEl.addEventListener('change', () => {
       state.isPickingFile = false;
     });
   });
+
+  // 自定义聊天背景图（仅存本机，不上传云端）
+  if (els.wallpaperFileInput) {
+    els.wallpaperFileInput.addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        showToast('正在设置聊天背景...');
+        const compressed = await compressImage(file, 1080, 0.76);
+        const dataUrl = await blobToDataURL(compressed);
+        localStorage.setItem(STORAGE_KEYS.WALLPAPER, dataUrl);
+        applyChatWallpaper(dataUrl);
+        showToast('聊天背景已更新 ✓');
+      } catch {
+        showToast('背景设置失败，请换一张小一点的图片');
+      }
+    });
+  }
+  if (els.resetWallpaperBtn) {
+    els.resetWallpaperBtn.addEventListener('click', () => {
+      localStorage.removeItem(STORAGE_KEYS.WALLPAPER);
+      applyChatWallpaper('');
+      showToast('已恢复默认暖米色背景');
+    });
+  }
 
   // 图片发送 & 表情包面板
   els.imageInput.addEventListener('change', handleImageSelected);
@@ -2798,6 +2841,7 @@ function init() {
 
   renderEmojiGrid();
   renderStickerGrid();
+  applyChatWallpaper(localStorage.getItem(STORAGE_KEYS.WALLPAPER) || '');
   bindEvents();
   refreshPushStatusUI();
 
