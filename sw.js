@@ -1,11 +1,12 @@
-const CACHE_NAME = 'whisper-chat-v19';
+const CACHE_NAME = 'whisper-chat-v20';
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
   './app.js',
   './manifest.json',
-  './icon.svg'
+  './icon.svg',
+  './icon-512.png'
 ];
 
 self.addEventListener('install', (event) => {
@@ -47,8 +48,8 @@ self.addEventListener('fetch', (event) => {
 // 接收 Web Push 锁屏通知（支持 iOS 16.4+ 添加到主屏幕后的 PWA）
 self.addEventListener('push', (event) => {
   let payload = {
-    title: '小窝 · 新消息',
-    body: '你收到了一条悄悄话 💌',
+    title: '小窝',
+    body: '有新消息',
     roomId: '',
   };
 
@@ -64,8 +65,8 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     self.registration.showNotification(payload.title, {
       body: payload.body,
-      icon: './icon.svg',
-      badge: './icon.svg',
+      icon: './icon-512.png',
+      badge: './icon-512.png',
       tag: payload.roomId ? `whisper-room-${payload.roomId}` : 'whisper-chat',
       renotify: true,
       data: {
