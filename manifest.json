@@ -1,0 +1,18 @@
+{
+  "name": "小窝 · 密语",
+  "short_name": "小窝",
+  "description": "只属于我们两个人的温馨私密聊天小窝",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#FAF6F1",
+  "theme_color": "#FAF6F1",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

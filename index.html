@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="小窝" />
+  <meta name="theme-color" content="#FAF6F1" />
+  <title>小窝 · 我们的私密聊天</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./icon.svg" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- 入场/私密房间暗号页 -->
+    <section id="auth-view" class="auth-view">
+      <div class="auth-card">
+        <div class="brand-badge">
+          <img src="./icon.svg" alt="小窝" class="brand-icon" />
+        </div>
+        <h1 class="brand-title">小窝 · 密语</h1>
+        <p class="brand-subtitle">只属于你们两个人的温馨私密空间</p>
+
+        <form id="enter-form" class="auth-form">
+          <div class="field-group">
+            <label for="nickname-input">我的昵称</label>
+            <input id="nickname-input" type="text" placeholder="比如：老婆 / 老公" maxlength="16" required />
+          </div>
+
+          <div class="field-group">
+            <label>选择头像（可选表情或上传照片）</label>
+            <div class="avatar-editor-row">
+              <div id="auth-avatar-preview" class="avatar-preview-lg">🌷</div>
+              <label class="upload-avatar-btn" for="auth-avatar-file">
+                📷 上传照片
+                <input id="auth-avatar-file" type="file" accept="image/*" class="hidden" />
+              </label>
+            </div>
+            <div id="avatar-picker" class="avatar-picker">
+              <button type="button" class="avatar-option selected" data-avatar="🌷">🌷</button>
+              <button type="button" class="avatar-option" data-avatar="🧸">🧸</button>
+              <button type="button" class="avatar-option" data-avatar="🌙">🌙</button>
+              <button type="button" class="avatar-option" data-avatar="☀️">☀️</button>
+              <button type="button" class="avatar-option" data-avatar="🐱">🐱</button>
+              <button type="button" class="avatar-option" data-avatar="🐶">🐶</button>
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label for="room-input">专属房间暗号</label>
+            <input id="room-input" type="text" placeholder="输入你们约定的暗号，如：xiaowo520" maxlength="32" required />
+            <span class="field-hint">双方输入相同暗号即可进入同一个私密聊天室</span>
+          </div>
+
+          <button type="submit" class="primary-btn">进入我们的小窝</button>
+        </form>
+
+        <div class="auth-footer">
+          <button type="button" id="open-cloud-from-auth" class="text-link-btn">⚙️ 配置云端同步（跨手机互聊）</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 主聊天界面 -->
+    <section id="chat-view" class="chat-view hidden">
+      <header class="chat-header">
+        <div class="header-left">
+          <div class="room-avatar" id="header-avatar">🌷</div>
+          <div class="header-info">
+            <div class="header-title-row">
+              <h2 id="header-room-name">我们的小窝</h2>
+              <span id="sync-badge" class="sync-badge local">本地体验</span>
+            </div>
+            <p id="header-subtitle" class="header-subtitle">私密暗号房间 · 仅双方可见</p>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button type="button" id="push-bell-btn" class="icon-btn" aria-label="锁屏提醒" title="开启锁屏消息提醒">
+            <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+              <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+            </svg>
+          </button>
+          <button type="button" id="open-settings-btn" class="icon-btn" aria-label="设置" title="设置与云端配置">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+          </button>
+          <button type="button" id="leave-room-btn" class="icon-btn" aria-label="临时退出" title="临时退出聊天框（保留聊天记录）">
+            <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+              <polyline points="16 17 21 12 16 7"></polyline>
+              <line x1="21" y1="12" x2="9" y2="12"></line>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- 快捷暖心条 -->
+      <div class="quick-bar" aria-label="快捷暖心消息">
+        <button type="button" class="quick-chip" data-text="想你啦 💛">想你啦 💛</button>
+        <button type="button" class="quick-chip" data-text="抱抱你 🫂">抱抱你 🫂</button>
+        <button type="button" class="quick-chip" data-text="到家了吗？🏠">到家了吗？</button>
+        <button type="button" class="quick-chip" data-text="记得按时吃饭 🍜">按时吃饭 🍜</button>
+        <button type="button" class="quick-chip" data-text="晚安好梦 🌙">晚安好梦 🌙</button>
+      </div>
+
+      <!-- 消息列表 -->
+      <main id="message-list" class="message-list" role="log" aria-live="polite"></main>
+
+      <!-- 底部输入区 -->
+      <footer class="composer">
+        <button type="button" id="toggle-voice-btn" class="composer-icon-btn" aria-label="切换语音" title="切换语音条 / 文字">
+          <svg id="voice-icon" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="9" y="2" width="6" height="12" rx="3"></rect>
+            <path d="M5 10a7 7 0 0 0 14 0"></path>
+            <line x1="12" y1="19" x2="12" y2="22"></line>
+          </svg>
+          <svg id="keyboard-icon" class="hidden" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="5" width="20" height="14" rx="2"></rect>
+            <line x1="6" y1="9" x2="6.01" y2="9"></line>
+            <line x1="10" y1="9" x2="10.01" y2="9"></line>
+            <line x1="14" y1="9" x2="14.01" y2="9"></line>
+            <line x1="18" y1="9" x2="18.01" y2="9"></line>
+            <line x1="7" y1="15" x2="17" y2="15"></line>
+          </svg>
+        </button>
+
+        <div class="composer-center">
+          <textarea id="message-input" rows="1" placeholder="说点悄悄话..." autocomplete="off"></textarea>
+          <button type="button" id="record-btn" class="record-btn hidden">
+            <span class="record-dot"></span>
+            <span id="record-btn-label">点击开始录音</span>
+          </button>
+        </div>
+
+        <label class="composer-icon-btn" for="image-input" aria-label="发送图片" title="发送图片">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="18" height="18" rx="3"></rect>
+            <circle cx="8.5" cy="8.5" r="1.5"></circle>
+            <polyline points="21 15 16 10 5 21"></polyline>
+          </svg>
+          <input id="image-input" type="file" accept="image/*" class="hidden" />
+        </label>
+
+        <button type="button" id="send-btn" class="send-btn" aria-label="发送">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="22" y1="2" x2="11" y2="13"></line>
+            <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+          </svg>
+        </button>
+      </footer>
+    </section>
+
+    <!-- 设置与云端配置抽屉 -->
+    <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <div class="modal-sheet">
+        <div class="modal-header">
+          <h3 id="settings-title">小窝设置</h3>
+          <button type="button" id="close-settings-btn" class="icon-btn" aria-label="关闭">✕</button>
+        </div>
+
+        <div class="modal-body">
+          <div class="settings-section">
+            <h4>我的头像与昵称</h4>
+            <div class="avatar-editor-row">
+              <div id="settings-avatar-preview" class="avatar-preview-lg">🌷</div>
+              <label class="upload-avatar-btn" for="settings-avatar-file">
+                📷 换自己的照片
+                <input id="settings-avatar-file" type="file" accept="image/*" class="hidden" />
+              </label>
+            </div>
+            <div id="settings-avatar-picker" class="avatar-picker" style="margin-top: 8px;">
+              <button type="button" class="avatar-option" data-avatar="🌷">🌷</button>
+              <button type="button" class="avatar-option" data-avatar="🧸">🧸</button>
+              <button type="button" class="avatar-option" data-avatar="🌙">🌙</button>
+              <button type="button" class="avatar-option" data-avatar="☀️">☀️</button>
+              <button type="button" class="avatar-option" data-avatar="🐱">🐱</button>
+              <button type="button" class="avatar-option" data-avatar="🐶">🐶</button>
+            </div>
+            <div class="field-group" style="margin-top: 10px;">
+              <label for="settings-nickname-input">我的昵称</label>
+              <input id="settings-nickname-input" type="text" maxlength="16" placeholder="输入新昵称" />
+            </div>
+            <div class="settings-btn-row">
+              <button type="button" id="save-profile-btn" class="primary-btn small">保存头像和昵称</button>
+            </div>
+          </div>
+
+          <div class="settings-section">
+            <h4>当前身份与房间</h4>
+            <div class="info-pill" id="current-session-info">未登录</div>
+            <div class="settings-btn-row">
+              <button type="button" id="copy-invite-btn" class="secondary-btn">复制邀请链接</button>
+              <button type="button" id="switch-account-btn" class="secondary-btn">临时退出聊天框</button>
+            </div>
+          </div>
+
+          <div class="settings-section">
+            <h4>锁屏推送与提示音</h4>
+            <div class="info-pill" id="push-status-pill">锁屏推送：未开启</div>
+            <p class="section-desc">
+              iPhone 需先在 Safari 点「分享 → 添加到主屏幕」后，从桌面图标打开再点开启，即可在锁屏时收到新消息弹窗。
+            </p>
+            <div class="settings-btn-row">
+              <button type="button" id="enable-push-btn" class="primary-btn small">开启锁屏推送</button>
+              <button type="button" id="toggle-sound-btn" class="secondary-btn">提示音：开</button>
+            </div>
+          </div>
+
+          <div class="settings-section">
+            <h4>云端实时同步（跨手机互聊）</h4>
+            <p class="section-desc">
+              不填时为<strong>本地体验模式</strong>（同浏览器开两个标签页即可模拟双人互聊）。
+              填入免费的 Supabase 配置后，两台 iPhone 即可跨网络实时互发文字、图片、语音条和锁屏通知。
+            </p>
+            <div class="field-group">
+              <label for="supabase-url-input">Supabase Project URL</label>
+              <input id="supabase-url-input" type="url" placeholder="https://xxxx.supabase.co" />
+            </div>
+            <div class="field-group">
+              <label for="supabase-key-input">Supabase Anon Public Key</label>
+              <input id="supabase-key-input" type="password" placeholder="eyJhbGciOi..." />
+            </div>
+            <div class="field-group">
+              <label for="vapid-key-input">锁屏推送公钥（VAPID Public Key，可选）</label>
+              <input id="vapid-key-input" type="text" placeholder="BEl62iUYgUivxIkv..." />
+            </div>
+            <div class="settings-btn-row">
+              <button type="button" id="save-cloud-btn" class="primary-btn small">保存并连接云端</button>
+              <button type="button" id="clear-cloud-btn" class="secondary-btn">切回本地模式</button>
+            </div>
+          </div>
+
+          <div class="settings-section">
+            <h4>本地数据管理</h4>
+            <button type="button" id="clear-local-msgs-btn" class="danger-btn">清空当前房间本地缓存</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 图片大图预览 -->
+    <div id="image-lightbox" class="lightbox hidden" role="dialog" aria-modal="true">
+      <img id="lightbox-img" src="" alt="图片预览" />
+    </div>
+
+    <!-- 轻提示 -->
+    <div id="toast" class="toast hidden" role="status"></div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

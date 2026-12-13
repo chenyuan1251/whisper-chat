@@ -1,0 +1,1406 @@
+const DEFAULT_CLOUD_CONFIG = {
+  url: 'https://kvnukkeapwjzpyocpyxt.supabase.co',
+  key: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imt2bnVra2VhcHdqenB5b2NweXh0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcxMzQ1ODcsImV4cCI6MjExMjcxMDU4N30.bgjFHLsXKz3c8e9-HTiqkFuKWHVLAmFp2gEHEnQs2YQ',
+  vapidPublicKey: '',
+};
+
+const STORAGE_KEYS = {
+  SESSION: 'whisper_chat_session_v1',
+  LAST_PROFILE: 'whisper_chat_last_profile_v1',
+  CLOUD: 'whisper_chat_cloud_v1',
+  CLOUD_DISABLED: 'whisper_chat_cloud_disabled_v1',
+  PREFS: 'whisper_chat_prefs_v1',
+  MESSAGES_PREFIX: 'whisper_chat_msgs_v1_',
+  RECEIPTS_PREFIX: 'whisper_chat_receipts_v1_',
+};
+
+const state = {
+  session: null, // { senderId, nickname, avatar, roomId }
+  cloud: null,   // { url, key, vapidPublicKey }
+  prefs: { soundEnabled: true },
+  pushSubscribed: false,
+  messages: [],
+  readReceipts: {}, // { [readerId]: isoTimestamp }
+  lastMarkedReadAt: null,
+  voiceMode: false,
+  isRecording: false,
+  mediaRecorder: null,
+  mediaStream: null,
+  recordChunks: [],
+  recordStartedAt: 0,
+  recordTimer: null,
+  playingAudio: null,
+  playingMsgId: null,
+  pollTimer: null,
+  lastCloudSyncAt: null,
+  channel: null,
+};
+
+const els = {
+  authView: document.getElementById('auth-view'),
+  chatView: document.getElementById('chat-view'),
+  enterForm: document.getElementById('enter-form'),
+  nicknameInput: document.getElementById('nickname-input'),
+  roomInput: document.getElementById('room-input'),
+  avatarPicker: document.getElementById('avatar-picker'),
+  authAvatarPreview: document.getElementById('auth-avatar-preview'),
+  authAvatarFile: document.getElementById('auth-avatar-file'),
+  openCloudFromAuth: document.getElementById('open-cloud-from-auth'),
+
+  headerAvatar: document.getElementById('header-avatar'),
+  headerRoomName: document.getElementById('header-room-name'),
+  headerSubtitle: document.getElementById('header-subtitle'),
+  syncBadge: document.getElementById('sync-badge'),
+  pushBellBtn: document.getElementById('push-bell-btn'),
+  openSettingsBtn: document.getElementById('open-settings-btn'),
+  leaveRoomBtn: document.getElementById('leave-room-btn'),
+
+  messageList: document.getElementById('message-list'),
+  messageInput: document.getElementById('message-input'),
+  sendBtn: document.getElementById('send-btn'),
+  imageInput: document.getElementById('image-input'),
+  toggleVoiceBtn: document.getElementById('toggle-voice-btn'),
+  voiceIcon: document.getElementById('voice-icon'),
+  keyboardIcon: document.getElementById('keyboard-icon'),
+  recordBtn: document.getElementById('record-btn'),
+  recordBtnLabel: document.getElementById('record-btn-label'),
+
+  settingsModal: document.getElementById('settings-modal'),
+  closeSettingsBtn: document.getElementById('close-settings-btn'),
+  settingsAvatarPreview: document.getElementById('settings-avatar-preview'),
+  settingsAvatarFile: document.getElementById('settings-avatar-file'),
+  settingsAvatarPicker: document.getElementById('settings-avatar-picker'),
+  settingsNicknameInput: document.getElementById('settings-nickname-input'),
+  saveProfileBtn: document.getElementById('save-profile-btn'),
+  currentSessionInfo: document.getElementById('current-session-info'),
+  copyInviteBtn: document.getElementById('copy-invite-btn'),
+  switchAccountBtn: document.getElementById('switch-account-btn'),
+  pushStatusPill: document.getElementById('push-status-pill'),
+  enablePushBtn: document.getElementById('enable-push-btn'),
+  toggleSoundBtn: document.getElementById('toggle-sound-btn'),
+  supabaseUrlInput: document.getElementById('supabase-url-input'),
+  supabaseKeyInput: document.getElementById('supabase-key-input'),
+  vapidKeyInput: document.getElementById('vapid-key-input'),
+  saveCloudBtn: document.getElementById('save-cloud-btn'),
+  clearCloudBtn: document.getElementById('clear-cloud-btn'),
+  clearLocalMsgsBtn: document.getElementById('clear-local-msgs-btn'),
+
+  imageLightbox: document.getElementById('image-lightbox'),
+  lightboxImg: document.getElementById('lightbox-img'),
+  toast: document.getElementById('toast'),
+};
+
+let selectedAvatar = '🌷';
+let editingAvatar = '🌷';
+let toastTimer = null;
+
+function isImageAvatar(val) {
+  return typeof val === 'string' && /^(https?:\/\/|data:image\/)/i.test(val);
+}
+
+function renderAvatarInto(el, avatarVal) {
+  if (!el) return;
+  const val = avatarVal || '🌷';
+  if (isImageAvatar(val)) {
+    el.innerHTML = '';
+    const img = document.createElement('img');
+    img.className = 'avatar-img';
+    img.src = val;
+    img.alt = '头像';
+    el.appendChild(img);
+  } else {
+    el.textContent = val;
+  }
+}
+
+function syncAvatarPickerSelection(pickerEl, avatarVal) {
+  if (!pickerEl) return;
+  pickerEl.querySelectorAll('.avatar-option').forEach((btn) => {
+    btn.classList.toggle('selected', btn.dataset.avatar === avatarVal);
+  });
+}
+
+function cropAvatarImage(file, size = 180, quality = 0.82) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const minSide = Math.min(img.width, img.height);
+      const sx = Math.floor((img.width - minSide) / 2);
+      const sy = Math.floor((img.height - minSide) / 2);
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+      canvas.toBlob(
+        (blob) => {
+          if (!blob) return reject(new Error('头像处理失败'));
+          resolve(blob);
+        },
+        'image/jpeg',
+        quality
+      );
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('无法读取所选照片'));
+    };
+    img.src = url;
+  });
+}
+
+async function processAvatarUpload(file) {
+  const blob = await cropAvatarImage(file);
+  if (isCloudEnabled()) {
+    const baseUrl = state.cloud.url.replace(/\/+$/, '');
+    const path = `avatars/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.jpg`;
+    const res = await fetch(`${baseUrl}/storage/v1/object/chat-media/${path}`, {
+      method: 'POST',
+      headers: getSupabaseHeaders({
+        'Content-Type': 'image/jpeg',
+        'x-upsert': 'false',
+      }),
+      body: blob,
+    });
+    if (res.ok) {
+      return `${baseUrl}/storage/v1/object/public/chat-media/${path}`;
+    }
+  }
+  return blobToDataURL(blob);
+}
+
+function showToast(text, duration = 2200) {
+  els.toast.textContent = text;
+  els.toast.classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    els.toast.classList.add('hidden');
+  }, duration);
+}
+
+function generateId() {
+  if (crypto && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `id_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+// 按房间暗号 + 昵称生成稳定身份 ID：临时退出重进或换设备后，自己发过的消息仍在右侧
+function deriveStableSenderId(roomId, nickname) {
+  const raw = `${roomId.trim().toLowerCase()}::${nickname.trim().toLowerCase()}`;
+  let hash = 2166136261;
+  for (let i = 0; i < raw.length; i += 1) {
+    hash ^= raw.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `member_${(hash >>> 0).toString(36)}`;
+}
+
+function loadJSON(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveJSON(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch (err) {
+    console.warn('localStorage 保存失败:', err);
+  }
+}
+
+function formatTime(isoString) {
+  const date = new Date(isoString);
+  const now = new Date();
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  const isSameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (isSameDay) return `${hh}:${mm}`;
+  return `${date.getMonth() + 1}月${date.getDate()}日 ${hh}:${mm}`;
+}
+
+function getLocalMessagesKey(roomId) {
+  return `${STORAGE_KEYS.MESSAGES_PREFIX}${roomId}`;
+}
+
+function loadLocalMessages(roomId) {
+  return loadJSON(getLocalMessagesKey(roomId)) || [];
+}
+
+function saveLocalMessages(roomId, messages) {
+  // 限制本地缓存最多保留 150 条，避免超出浏览器存储配额
+  const trimmed = messages.slice(-150);
+  saveJSON(getLocalMessagesKey(roomId), trimmed);
+}
+
+function getLocalReceiptsKey(roomId) {
+  return `${STORAGE_KEYS.RECEIPTS_PREFIX}${roomId}`;
+}
+
+function loadLocalReceipts(roomId) {
+  return loadJSON(getLocalReceiptsKey(roomId)) || {};
+}
+
+function saveLocalReceipts(roomId, receipts) {
+  saveJSON(getLocalReceiptsKey(roomId), receipts);
+}
+
+function isMessageReadByOther(msg) {
+  if (!state.session) return false;
+  const msgMs = new Date(msg.created_at).getTime();
+  for (const [readerId, readAt] of Object.entries(state.readReceipts || {})) {
+    if (readerId !== state.session.senderId && readAt) {
+      if (new Date(readAt).getTime() >= msgMs) return true;
+    }
+  }
+  return false;
+}
+
+function mergeReceipts(incomingMap) {
+  if (!incomingMap || !state.session) return false;
+  let changed = false;
+  for (const [readerId, readAt] of Object.entries(incomingMap)) {
+    if (!readAt) continue;
+    const prev = state.readReceipts[readerId];
+    if (!prev || new Date(readAt).getTime() > new Date(prev).getTime()) {
+      state.readReceipts[readerId] = readAt;
+      changed = true;
+    }
+  }
+  if (changed) {
+    saveLocalReceipts(state.session.roomId, state.readReceipts);
+  }
+  return changed;
+}
+
+async function markRoomAsRead() {
+  if (!state.session || document.hidden || !state.messages.length) return;
+  const latestMsg = state.messages[state.messages.length - 1];
+  const latestAt = latestMsg.created_at;
+  if (state.lastMarkedReadAt && new Date(latestAt).getTime() <= new Date(state.lastMarkedReadAt).getTime()) {
+    return;
+  }
+
+  state.lastMarkedReadAt = latestAt;
+  const readerId = state.session.senderId;
+  mergeReceipts({ [readerId]: latestAt });
+
+  if (state.channel) {
+    state.channel.postMessage({
+      type: 'read_receipt',
+      payload: { readerId, lastReadAt: latestAt },
+    });
+  }
+
+  if (isCloudEnabled()) {
+    const baseUrl = state.cloud.url.replace(/\/+$/, '');
+    try {
+      await fetch(`${baseUrl}/rest/v1/read_receipts?on_conflict=room_id,reader_id`, {
+        method: 'POST',
+        headers: getSupabaseHeaders({
+          'Content-Type': 'application/json',
+          Prefer: 'resolution=merge-duplicates,return=minimal',
+        }),
+        body: JSON.stringify({
+          room_id: state.session.roomId,
+          reader_id: readerId,
+          last_read_at: latestAt,
+          updated_at: new Date().toISOString(),
+        }),
+      });
+    } catch {
+      // 忽略网络波动，下次同步会自动重试
+    }
+  }
+}
+
+async function fetchCloudReceipts() {
+  if (!isCloudEnabled() || !state.session) return;
+  const baseUrl = state.cloud.url.replace(/\/+$/, '');
+  const params = new URLSearchParams({
+    room_id: `eq.${state.session.roomId}`,
+    select: 'reader_id,last_read_at',
+  });
+  try {
+    const res = await fetch(`${baseUrl}/rest/v1/read_receipts?${params.toString()}`, {
+      headers: getSupabaseHeaders(),
+    });
+    if (!res.ok) return;
+    const rows = await res.json();
+    if (Array.isArray(rows) && rows.length > 0) {
+      const incoming = {};
+      for (const row of rows) {
+        if (row.reader_id && row.last_read_at) {
+          incoming[row.reader_id] = row.last_read_at;
+        }
+      }
+      if (mergeReceipts(incoming)) {
+        renderMessages({ scrollToBottom: false });
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function isCloudEnabled() {
+  return Boolean(state.cloud && state.cloud.url && state.cloud.key);
+}
+
+// 温和的新消息水滴提示音（零外链音频，Web Audio 合成）
+function playSoftChime() {
+  if (!state.prefs.soundEnabled) return;
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    [660, 880].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.09);
+      gain.gain.setValueAtTime(0.001, now + idx * 0.09);
+      gain.gain.exponentialRampToValueAtTime(0.08, now + idx * 0.09 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.09 + 0.22);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.09);
+      osc.stop(now + idx * 0.09 + 0.24);
+    });
+    setTimeout(() => ctx.close().catch(() => {}), 500);
+  } catch {
+    // 浏览器未交互前可能静音，忽略即可
+  }
+}
+
+function isIOSDevice() {
+  return /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
+}
+
+function isStandalonePWA() {
+  return (
+    window.matchMedia('(display-mode: standalone)').matches ||
+    window.navigator.standalone === true
+  );
+}
+
+function urlBase64ToUint8Array(base64String) {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; i += 1) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
+async function refreshPushStatusUI() {
+  if (els.toggleSoundBtn) {
+    els.toggleSoundBtn.textContent = `提示音：${state.prefs.soundEnabled ? '开' : '关'}`;
+  }
+
+  let statusText = '锁屏推送：未开启';
+  let active = false;
+
+  if (!('Notification' in window) || !('serviceWorker' in navigator)) {
+    statusText = isIOSDevice() && !isStandalonePWA()
+      ? '请先在 Safari 点「分享 → 添加到主屏幕」后开启'
+      : '当前浏览器暂不支持锁屏推送';
+  } else if (Notification.permission === 'denied') {
+    statusText = '锁屏推送：已被系统拒绝（请在手机设置中允许通知）';
+  } else if ('PushManager' in window) {
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.getSubscription();
+      if (sub) {
+        active = true;
+        statusText = '锁屏推送：已开启 ✓';
+      } else if (Notification.permission === 'granted') {
+        statusText = '通知权限已允许，点击下方绑定推送';
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  state.pushSubscribed = active;
+  if (els.pushStatusPill) els.pushStatusPill.textContent = statusText;
+  if (els.enablePushBtn) {
+    els.enablePushBtn.textContent = active ? '重新同步推送订阅' : '开启锁屏推送';
+  }
+  if (els.pushBellBtn) {
+    els.pushBellBtn.classList.toggle('push-active', active);
+    els.pushBellBtn.title = statusText;
+  }
+}
+
+async function savePushSubscriptionToSupabase(subscription) {
+  if (!isCloudEnabled() || !state.session) return;
+  const baseUrl = state.cloud.url.replace(/\/+$/, '');
+  const json = subscription.toJSON();
+  const payload = {
+    endpoint: json.endpoint,
+    room_id: state.session.roomId,
+    sender_id: state.session.senderId,
+    nickname: state.session.nickname,
+    p256dh: json.keys && json.keys.p256dh ? json.keys.p256dh : '',
+    auth: json.keys && json.keys.auth ? json.keys.auth : '',
+    updated_at: new Date().toISOString(),
+  };
+
+  const res = await fetch(`${baseUrl}/rest/v1/push_subscriptions?on_conflict=endpoint`, {
+    method: 'POST',
+    headers: getSupabaseHeaders({
+      'Content-Type': 'application/json',
+      Prefer: 'resolution=merge-duplicates,return=minimal',
+    }),
+    body: JSON.stringify(payload),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`保存推送订阅失败(${res.status}): ${errText}`);
+  }
+}
+
+async function enablePushNotifications() {
+  if (isIOSDevice() && !isStandalonePWA()) {
+    showToast('请先点 Safari 底部「分享 → 添加到主屏幕」，再从桌面图标打开开启', 3500);
+    return;
+  }
+  if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) {
+    showToast('当前环境不支持 Web Push（需 HTTPS 访问）');
+    return;
+  }
+
+  const permission = await Notification.requestPermission();
+  if (permission !== 'granted') {
+    showToast('未获得通知权限，请在系统设置中允许通知');
+    await refreshPushStatusUI();
+    return;
+  }
+
+  if (!isCloudEnabled() || !state.cloud.vapidPublicKey) {
+    showToast('通知权限已开！再填入 Supabase 和 VAPID 公钥即可锁屏推送', 3200);
+    openSettingsModal();
+    await refreshPushStatusUI();
+    return;
+  }
+
+  try {
+    showToast('正在绑定锁屏推送...');
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(state.cloud.vapidPublicKey.trim()),
+      });
+    }
+    await savePushSubscriptionToSupabase(sub);
+    await refreshPushStatusUI();
+    showToast('锁屏推送已开启 ✓');
+  } catch (err) {
+    console.error(err);
+    showToast(err.message || '开启锁屏推送失败，请检查 VAPID 公钥');
+  }
+}
+
+async function triggerCloudPush(msg) {
+  if (!isCloudEnabled() || !state.cloud.vapidPublicKey) return;
+  const baseUrl = state.cloud.url.replace(/\/+$/, '');
+  const preview =
+    msg.type === 'image'
+      ? '[图片]'
+      : msg.type === 'audio'
+        ? `[语音 ${Math.max(1, Math.round(msg.duration || 1))}\"]`
+        : (msg.content || '').slice(0, 60);
+
+  try {
+    await fetch(`${baseUrl}/functions/v1/send-push`, {
+      method: 'POST',
+      headers: getSupabaseHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        roomId: msg.room_id,
+        senderId: msg.sender_id,
+        title: `${isImageAvatar(msg.sender_avatar) ? '💌' : (msg.sender_avatar || '💌')} ${msg.sender_name || '小窝'}`,
+        body: preview || '发来一条新消息',
+      }),
+    });
+  } catch {
+    // 推送失败不影响消息本身发送
+  }
+}
+
+function updateHeaderUI() {
+  if (!state.session) return;
+  renderAvatarInto(els.headerAvatar, state.session.avatar);
+  els.headerRoomName.textContent = `暗号 · ${state.session.roomId}`;
+  els.headerSubtitle.textContent = `当前身份：${state.session.nickname}`;
+  if (isCloudEnabled()) {
+    els.syncBadge.textContent = '云端实时';
+    els.syncBadge.className = 'sync-badge cloud';
+  } else {
+    els.syncBadge.textContent = '本地体验';
+    els.syncBadge.className = 'sync-badge local';
+  }
+  els.currentSessionInfo.textContent = `${state.session.nickname} ｜ 房间暗号：${state.session.roomId}`;
+}
+
+function mergeMessages(incomingList) {
+  if (!incomingList || !incomingList.length) return false;
+  const map = new Map(state.messages.map((m) => [m.id, m]));
+  let changed = false;
+  for (const msg of incomingList) {
+    if (!map.has(msg.id)) {
+      map.set(msg.id, msg);
+      changed = true;
+    }
+  }
+  if (changed) {
+    state.messages = Array.from(map.values()).sort(
+      (a, b) => new Date(a.created_at) - new Date(b.created_at)
+    );
+    if (state.session) {
+      saveLocalMessages(state.session.roomId, state.messages);
+    }
+  }
+  return changed;
+}
+
+function renderMessages({ scrollToBottom = true } = {}) {
+  const list = els.messageList;
+  list.innerHTML = '';
+
+  if (!state.messages.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty-state';
+    empty.innerHTML = `
+      <div class="empty-emoji">💌</div>
+      <p>小窝已经准备好了。<br/>发一句悄悄话、一张照片，或按麦克风发一条语音吧。</p>
+    `;
+    list.appendChild(empty);
+    return;
+  }
+
+  let lastTimeMs = 0;
+
+  for (const msg of state.messages) {
+    const msgTimeMs = new Date(msg.created_at).getTime();
+    if (msgTimeMs - lastTimeMs > 5 * 60 * 1000) {
+      const divider = document.createElement('div');
+      divider.className = 'time-divider';
+      divider.textContent = formatTime(msg.created_at);
+      list.appendChild(divider);
+      lastTimeMs = msgTimeMs;
+    }
+
+    const isMe = state.session && msg.sender_id === state.session.senderId;
+    const row = document.createElement('div');
+    row.className = `msg-row ${isMe ? 'me' : 'other'}`;
+
+    const avatarEl = document.createElement('div');
+    avatarEl.className = 'msg-avatar';
+    const displayAvatar = isMe && state.session ? state.session.avatar : (msg.sender_avatar || '🌷');
+    renderAvatarInto(avatarEl, displayAvatar);
+
+    const wrap = document.createElement('div');
+    wrap.className = 'msg-content-wrap';
+
+    if (!isMe) {
+      const senderEl = document.createElement('div');
+      senderEl.className = 'msg-sender';
+      senderEl.textContent = msg.sender_name || '对方';
+      wrap.appendChild(senderEl);
+    }
+
+    const bubble = document.createElement('div');
+    bubble.className = 'msg-bubble';
+
+    if (msg.type === 'image') {
+      bubble.classList.add('image-bubble');
+      const img = document.createElement('img');
+      img.className = 'msg-image';
+      img.src = msg.media_url;
+      img.alt = '聊天图片';
+      img.loading = 'lazy';
+      img.addEventListener('click', () => {
+        els.lightboxImg.src = msg.media_url;
+        els.imageLightbox.classList.remove('hidden');
+      });
+      bubble.appendChild(img);
+    } else if (msg.type === 'audio') {
+      bubble.classList.add('voice-bubble');
+      if (state.playingMsgId === msg.id) {
+        bubble.classList.add('playing');
+      }
+      const durationSec = Math.max(1, Math.round(msg.duration || 1));
+      bubble.innerHTML = `
+        <span class="voice-play-icon">${state.playingMsgId === msg.id ? '⏸' : '▶'}</span>
+        <span class="voice-waves">
+          <span></span><span></span><span></span><span></span><span></span>
+        </span>
+        <span class="voice-duration">${durationSec}"</span>
+      `;
+      bubble.addEventListener('click', () => togglePlayVoice(msg));
+    } else {
+      bubble.textContent = msg.content || '';
+    }
+
+    wrap.appendChild(bubble);
+
+    if (isMe) {
+      const read = isMessageReadByOther(msg);
+      const statusEl = document.createElement('div');
+      statusEl.className = `msg-status ${read ? 'read' : ''}`;
+      statusEl.textContent = read ? '✓ 已读' : '未读';
+      wrap.appendChild(statusEl);
+    }
+
+    row.appendChild(avatarEl);
+    row.appendChild(wrap);
+    list.appendChild(row);
+  }
+
+  if (scrollToBottom) {
+    requestAnimationFrame(() => {
+      list.scrollTop = list.scrollHeight;
+    });
+  }
+}
+
+function togglePlayVoice(msg) {
+  if (state.playingAudio) {
+    state.playingAudio.pause();
+    state.playingAudio = null;
+    const prevId = state.playingMsgId;
+    state.playingMsgId = null;
+    renderMessages({ scrollToBottom: false });
+    if (prevId === msg.id) return;
+  }
+
+  const audio = new Audio(msg.media_url);
+  state.playingAudio = audio;
+  state.playingMsgId = msg.id;
+  renderMessages({ scrollToBottom: false });
+
+  audio.addEventListener('ended', () => {
+    state.playingAudio = null;
+    state.playingMsgId = null;
+    renderMessages({ scrollToBottom: false });
+  });
+
+  audio.addEventListener('error', () => {
+    state.playingAudio = null;
+    state.playingMsgId = null;
+    renderMessages({ scrollToBottom: false });
+    showToast('语音播放失败，请检查网络');
+  });
+
+  audio.play().catch(() => {
+    state.playingAudio = null;
+    state.playingMsgId = null;
+    renderMessages({ scrollToBottom: false });
+    showToast('请再次点击播放语音');
+  });
+}
+
+// ==================== Supabase 云端同步 ====================
+function getSupabaseHeaders(extra = {}) {
+  return {
+    apikey: state.cloud.key,
+    Authorization: `Bearer ${state.cloud.key}`,
+    ...extra,
+  };
+}
+
+async function uploadMediaToSupabase(blob, ext) {
+  const baseUrl = state.cloud.url.replace(/\/+$/, '');
+  const path = `${encodeURIComponent(state.session.roomId)}/${Date.now()}_${Math.random()
+    .toString(36)
+    .slice(2, 8)}.${ext}`;
+
+  const res = await fetch(`${baseUrl}/storage/v1/object/chat-media/${path}`, {
+    method: 'POST',
+    headers: getSupabaseHeaders({
+      'Content-Type': blob.type || 'application/octet-stream',
+      'x-upsert': 'false',
+    }),
+    body: blob,
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`上传媒体失败(${res.status}): ${errText}`);
+  }
+
+  return `${baseUrl}/storage/v1/object/public/chat-media/${path}`;
+}
+
+async function pushMessageToSupabase(msg) {
+  const baseUrl = state.cloud.url.replace(/\/+$/, '');
+  const res = await fetch(`${baseUrl}/rest/v1/messages`, {
+    method: 'POST',
+    headers: getSupabaseHeaders({
+      'Content-Type': 'application/json',
+      Prefer: 'return=minimal',
+    }),
+    body: JSON.stringify(msg),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`发送失败(${res.status}): ${errText}`);
+  }
+}
+
+async function fetchCloudMessages({ full = false } = {}) {
+  if (!isCloudEnabled() || !state.session) return;
+  const baseUrl = state.cloud.url.replace(/\/+$/, '');
+  const params = new URLSearchParams({
+    room_id: `eq.${state.session.roomId}`,
+    order: 'created_at.asc',
+    limit: '150',
+  });
+  if (!full && state.lastCloudSyncAt) {
+    params.set('created_at', `gt.${state.lastCloudSyncAt}`);
+  }
+
+  try {
+    const res = await fetch(`${baseUrl}/rest/v1/messages?${params.toString()}`, {
+      headers: getSupabaseHeaders(),
+    });
+    if (!res.ok) return;
+    const rows = await res.json();
+    if (Array.isArray(rows) && rows.length > 0) {
+      const hasOtherNew = !full && rows.some((r) => state.session && r.sender_id !== state.session.senderId);
+      const changed = mergeMessages(rows);
+      state.lastCloudSyncAt = rows[rows.length - 1].created_at;
+      if (changed) {
+        renderMessages({ scrollToBottom: true });
+        if (hasOtherNew) playSoftChime();
+        markRoomAsRead();
+      }
+    }
+  } catch (err) {
+    console.warn('云端同步暂时波动:', err);
+  }
+  fetchCloudReceipts();
+}
+
+function stopSyncLoops() {
+  if (state.pollTimer) {
+    clearInterval(state.pollTimer);
+    state.pollTimer = null;
+  }
+  if (state.channel) {
+    state.channel.close();
+    state.channel = null;
+  }
+}
+
+function startSyncLoops() {
+  stopSyncLoops();
+  if (!state.session) return;
+
+  // 同浏览器跨标签页实时通道（本地体验模式随时可用）
+  if (typeof BroadcastChannel !== 'undefined') {
+    state.channel = new BroadcastChannel(`whisper_room_${state.session.roomId}`);
+    state.channel.onmessage = (event) => {
+      if (event.data && event.data.type === 'new_message') {
+        const incoming = event.data.payload;
+        const changed = mergeMessages([incoming]);
+        if (changed) {
+          renderMessages({ scrollToBottom: true });
+          if (state.session && incoming.sender_id !== state.session.senderId) {
+            playSoftChime();
+            markRoomAsRead();
+          }
+        }
+      } else if (event.data && event.data.type === 'read_receipt') {
+        const { readerId, lastReadAt } = event.data.payload || {};
+        if (readerId && lastReadAt && mergeReceipts({ [readerId]: lastReadAt })) {
+          renderMessages({ scrollToBottom: false });
+        }
+      }
+    };
+  }
+
+  if (isCloudEnabled()) {
+    state.lastCloudSyncAt = null;
+    fetchCloudMessages({ full: true });
+    state.pollTimer = setInterval(() => {
+      if (!document.hidden) {
+        fetchCloudMessages({ full: false });
+      }
+    }, 2500);
+  }
+}
+
+// ==================== 发送消息（文字 / 图片 / 语音条） ====================
+async function sendMessage({ type, content = '', mediaUrl = '', duration = 0 }) {
+  if (!state.session) return;
+
+  const msg = {
+    id: generateId(),
+    room_id: state.session.roomId,
+    sender_id: state.session.senderId,
+    sender_name: state.session.nickname,
+    sender_avatar: state.session.avatar,
+    type,
+    content,
+    media_url: mediaUrl,
+    duration,
+    created_at: new Date().toISOString(),
+  };
+
+  mergeMessages([msg]);
+  renderMessages({ scrollToBottom: true });
+
+  if (state.channel) {
+    state.channel.postMessage({ type: 'new_message', payload: msg });
+  }
+
+  if (isCloudEnabled()) {
+    try {
+      await pushMessageToSupabase(msg);
+      state.lastCloudSyncAt = msg.created_at;
+      triggerCloudPush(msg);
+    } catch (err) {
+      console.error(err);
+      showToast('云端发送失败，请检查 Supabase 配置与网络');
+    }
+  }
+}
+
+function handleSendText() {
+  const text = els.messageInput.value.trim();
+  if (!text) return;
+  els.messageInput.value = '';
+  els.messageInput.style.height = 'auto';
+  sendMessage({ type: 'text', content: text });
+}
+
+function compressImage(file, maxSide = 1200, quality = 0.78) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      let { width, height } = img;
+      if (width > maxSide || height > maxSide) {
+        const ratio = Math.min(maxSide / width, maxSide / height);
+        width = Math.round(width * ratio);
+        height = Math.round(height * ratio);
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, width, height);
+      canvas.toBlob(
+        (blob) => {
+          if (!blob) return reject(new Error('图片压缩失败'));
+          resolve(blob);
+        },
+        'image/jpeg',
+        quality
+      );
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('无法读取该图片'));
+    };
+    img.src = url;
+  });
+}
+
+function blobToDataURL(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function handleImageSelected(event) {
+  const file = event.target.files && event.target.files[0];
+  event.target.value = '';
+  if (!file) return;
+
+  try {
+    showToast('正在处理图片...');
+    const compressedBlob = await compressImage(file);
+    let mediaUrl;
+    if (isCloudEnabled()) {
+      mediaUrl = await uploadMediaToSupabase(compressedBlob, 'jpg');
+    } else {
+      mediaUrl = await blobToDataURL(compressedBlob);
+    }
+    await sendMessage({ type: 'image', mediaUrl });
+  } catch (err) {
+    console.error(err);
+    showToast(err.message || '图片发送失败');
+  }
+}
+
+// ==================== 语音条录制 ====================
+function pickSupportedAudioMime() {
+  if (typeof MediaRecorder === 'undefined') return '';
+  const candidates = [
+    'audio/mp4',
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/ogg;codecs=opus',
+  ];
+  for (const type of candidates) {
+    if (MediaRecorder.isTypeSupported(type)) return type;
+  }
+  return '';
+}
+
+async function startRecording() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    showToast('当前环境不支持录音（需 HTTPS 或本地访问）');
+    return;
+  }
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const mimeType = pickSupportedAudioMime();
+    const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+
+    state.mediaStream = stream;
+    state.mediaRecorder = recorder;
+    state.recordChunks = [];
+    state.recordStartedAt = Date.now();
+    state.isRecording = true;
+
+    recorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) state.recordChunks.push(e.data);
+    };
+
+    recorder.onstop = async () => {
+      const durationSec = Math.max(1, Math.round((Date.now() - state.recordStartedAt) / 1000));
+      cleanupRecorderStream();
+
+      const actualType = recorder.mimeType || mimeType || 'audio/mp4';
+      const blob = new Blob(state.recordChunks, { type: actualType });
+      if (blob.size < 400) {
+        showToast('说话时间太短啦');
+        return;
+      }
+
+      try {
+        showToast('正在发送语音条...');
+        const ext = actualType.includes('mp4') ? 'm4a' : actualType.includes('ogg') ? 'ogg' : 'webm';
+        let mediaUrl;
+        if (isCloudEnabled()) {
+          mediaUrl = await uploadMediaToSupabase(blob, ext);
+        } else {
+          mediaUrl = await blobToDataURL(blob);
+        }
+        await sendMessage({ type: 'audio', mediaUrl, duration: durationSec });
+      } catch (err) {
+        console.error(err);
+        showToast('语音条发送失败');
+      }
+    };
+
+    recorder.start();
+    els.recordBtn.classList.add('recording');
+    els.recordBtnLabel.textContent = '录音中 0s · 点击发送';
+
+    state.recordTimer = setInterval(() => {
+      const sec = Math.floor((Date.now() - state.recordStartedAt) / 1000);
+      els.recordBtnLabel.textContent = `录音中 ${sec}s · 点击发送`;
+      if (sec >= 60) {
+        stopRecording();
+      }
+    }, 300);
+  } catch (err) {
+    console.error(err);
+    showToast('请允许使用麦克风权限');
+  }
+}
+
+function cleanupRecorderStream() {
+  clearInterval(state.recordTimer);
+  state.recordTimer = null;
+  state.isRecording = false;
+  els.recordBtn.classList.remove('recording');
+  els.recordBtnLabel.textContent = '点击开始录音';
+  if (state.mediaStream) {
+    state.mediaStream.getTracks().forEach((track) => track.stop());
+    state.mediaStream = null;
+  }
+  state.mediaRecorder = null;
+}
+
+function stopRecording() {
+  if (state.mediaRecorder && state.mediaRecorder.state !== 'inactive') {
+    state.mediaRecorder.stop();
+  } else {
+    cleanupRecorderStream();
+  }
+}
+
+function setVoiceMode(enabled) {
+  state.voiceMode = enabled;
+  if (enabled) {
+    els.messageInput.classList.add('hidden');
+    els.recordBtn.classList.remove('hidden');
+    els.voiceIcon.classList.add('hidden');
+    els.keyboardIcon.classList.remove('hidden');
+  } else {
+    if (state.isRecording) stopRecording();
+    els.messageInput.classList.remove('hidden');
+    els.recordBtn.classList.add('hidden');
+    els.voiceIcon.classList.remove('hidden');
+    els.keyboardIcon.classList.add('hidden');
+  }
+}
+
+// ==================== 页面切换与初始化 ====================
+function enterChatView() {
+  els.authView.classList.add('hidden');
+  els.chatView.classList.remove('hidden');
+  updateHeaderUI();
+  state.messages = loadLocalMessages(state.session.roomId);
+  state.readReceipts = loadLocalReceipts(state.session.roomId);
+  state.lastMarkedReadAt = null;
+  renderMessages({ scrollToBottom: true });
+  startSyncLoops();
+  markRoomAsRead();
+}
+
+// 临时退出聊天框：隐藏聊天界面、清除自动登录态，但完整保留本地与云端聊天记录
+function leaveChatTemporarily() {
+  if (state.isRecording) stopRecording();
+  if (state.playingAudio) {
+    state.playingAudio.pause();
+    state.playingAudio = null;
+    state.playingMsgId = null;
+  }
+  stopSyncLoops();
+  closeSettingsModal();
+
+  if (state.session) {
+    saveJSON(STORAGE_KEYS.LAST_PROFILE, {
+      nickname: state.session.nickname,
+      avatar: state.session.avatar,
+      roomId: state.session.roomId,
+    });
+    els.nicknameInput.value = state.session.nickname;
+    els.roomInput.value = '';
+    els.roomInput.placeholder = '输入房间暗号即可回到聊天记录';
+  }
+
+  state.session = null;
+  state.messages = [];
+  localStorage.removeItem(STORAGE_KEYS.SESSION);
+
+  els.chatView.classList.add('hidden');
+  els.authView.classList.remove('hidden');
+  showToast('已临时退出，输入暗号随时可回来查看记录');
+}
+
+function openSettingsModal() {
+  if (state.session) {
+    editingAvatar = state.session.avatar || '🌷';
+    renderAvatarInto(els.settingsAvatarPreview, editingAvatar);
+    syncAvatarPickerSelection(els.settingsAvatarPicker, editingAvatar);
+    els.settingsNicknameInput.value = state.session.nickname || '';
+  }
+  els.supabaseUrlInput.value = (state.cloud && state.cloud.url) || '';
+  els.supabaseKeyInput.value = (state.cloud && state.cloud.key) || '';
+  els.vapidKeyInput.value = (state.cloud && state.cloud.vapidPublicKey) || '';
+  refreshPushStatusUI();
+  els.settingsModal.classList.remove('hidden');
+}
+
+function closeSettingsModal() {
+  els.settingsModal.classList.add('hidden');
+}
+
+function bindEvents() {
+  // 封面页头像选择 & 上传照片
+  els.avatarPicker.addEventListener('click', (e) => {
+    const btn = e.target.closest('.avatar-option');
+    if (!btn) return;
+    selectedAvatar = btn.dataset.avatar;
+    renderAvatarInto(els.authAvatarPreview, selectedAvatar);
+    syncAvatarPickerSelection(els.avatarPicker, selectedAvatar);
+  });
+
+  els.authAvatarFile.addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      showToast('正在裁剪头像...');
+      selectedAvatar = await processAvatarUpload(file);
+      renderAvatarInto(els.authAvatarPreview, selectedAvatar);
+      syncAvatarPickerSelection(els.avatarPicker, selectedAvatar);
+      showToast('照片头像已选好');
+    } catch (err) {
+      showToast(err.message || '头像上传失败');
+    }
+  });
+
+  // 聊天页点击左上角头像也可直接打开设置修改
+  els.headerAvatar.addEventListener('click', openSettingsModal);
+
+  // 设置抽屉内修改头像和昵称
+  els.settingsAvatarPicker.addEventListener('click', (e) => {
+    const btn = e.target.closest('.avatar-option');
+    if (!btn) return;
+    editingAvatar = btn.dataset.avatar;
+    renderAvatarInto(els.settingsAvatarPreview, editingAvatar);
+    syncAvatarPickerSelection(els.settingsAvatarPicker, editingAvatar);
+  });
+
+  els.settingsAvatarFile.addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      showToast('正在裁剪照片头像...');
+      editingAvatar = await processAvatarUpload(file);
+      renderAvatarInto(els.settingsAvatarPreview, editingAvatar);
+      syncAvatarPickerSelection(els.settingsAvatarPicker, editingAvatar);
+      showToast('照片已选好，点击保存生效');
+    } catch (err) {
+      showToast(err.message || '头像上传失败');
+    }
+  });
+
+  els.saveProfileBtn.addEventListener('click', () => {
+    if (!state.session) {
+      selectedAvatar = editingAvatar;
+      renderAvatarInto(els.authAvatarPreview, selectedAvatar);
+      syncAvatarPickerSelection(els.avatarPicker, selectedAvatar);
+      closeSettingsModal();
+      showToast('头像已更新');
+      return;
+    }
+    const newNickname = els.settingsNicknameInput.value.trim() || state.session.nickname;
+    state.session.avatar = editingAvatar;
+    state.session.nickname = newNickname;
+    selectedAvatar = editingAvatar;
+    saveJSON(STORAGE_KEYS.SESSION, state.session);
+    saveJSON(STORAGE_KEYS.LAST_PROFILE, {
+      nickname: state.session.nickname,
+      avatar: state.session.avatar,
+      roomId: state.session.roomId,
+    });
+    updateHeaderUI();
+    renderMessages({ scrollToBottom: false });
+    closeSettingsModal();
+    showToast('头像和昵称已更新 ✓');
+  });
+
+  // 进入房间
+  els.enterForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const nickname = els.nicknameInput.value.trim();
+    const roomId = els.roomInput.value.trim();
+    if (!nickname || !roomId) {
+      showToast('请填写昵称和房间暗号');
+      return;
+    }
+
+    const senderId = deriveStableSenderId(roomId, nickname);
+
+    state.session = {
+      senderId,
+      nickname,
+      avatar: selectedAvatar,
+      roomId,
+    };
+    saveJSON(STORAGE_KEYS.SESSION, state.session);
+    saveJSON(STORAGE_KEYS.LAST_PROFILE, {
+      nickname,
+      avatar: selectedAvatar,
+      roomId,
+    });
+    enterChatView();
+  });
+
+  // 发送文字
+  els.sendBtn.addEventListener('click', handleSendText);
+  els.messageInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      handleSendText();
+    }
+  });
+  els.messageInput.addEventListener('input', () => {
+    els.messageInput.style.height = 'auto';
+    els.messageInput.style.height = `${Math.min(els.messageInput.scrollHeight, 112)}px`;
+  });
+
+  // 快捷暖心条
+  document.querySelectorAll('.quick-chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const text = chip.dataset.text;
+      if (text) sendMessage({ type: 'text', content: text });
+    });
+  });
+
+  // 图片发送
+  els.imageInput.addEventListener('change', handleImageSelected);
+
+  // 语音条模式
+  els.toggleVoiceBtn.addEventListener('click', () => setVoiceMode(!state.voiceMode));
+  els.recordBtn.addEventListener('click', () => {
+    if (state.isRecording) {
+      stopRecording();
+    } else {
+      startRecording();
+    }
+  });
+
+  // 设置抽屉与锁屏推送
+  els.pushBellBtn.addEventListener('click', enablePushNotifications);
+  els.enablePushBtn.addEventListener('click', enablePushNotifications);
+  els.toggleSoundBtn.addEventListener('click', () => {
+    state.prefs.soundEnabled = !state.prefs.soundEnabled;
+    saveJSON(STORAGE_KEYS.PREFS, state.prefs);
+    refreshPushStatusUI();
+    if (state.prefs.soundEnabled) playSoftChime();
+  });
+  els.openSettingsBtn.addEventListener('click', openSettingsModal);
+  els.leaveRoomBtn.addEventListener('click', leaveChatTemporarily);
+  els.openCloudFromAuth.addEventListener('click', openSettingsModal);
+  els.closeSettingsBtn.addEventListener('click', closeSettingsModal);
+  els.settingsModal.addEventListener('click', (e) => {
+    if (e.target === els.settingsModal) closeSettingsModal();
+  });
+
+  els.copyInviteBtn.addEventListener('click', async () => {
+    if (!state.session) return;
+    const url = new URL(window.location.href);
+    url.searchParams.set('room', state.session.roomId);
+    try {
+      await navigator.clipboard.writeText(url.toString());
+      showToast('邀请链接已复制，直接发给对方即可');
+    } catch {
+      showToast(`请手动分享房间暗号：${state.session.roomId}`);
+    }
+  });
+
+  els.switchAccountBtn.addEventListener('click', leaveChatTemporarily);
+
+  els.saveCloudBtn.addEventListener('click', () => {
+    const url = els.supabaseUrlInput.value.trim();
+    const key = els.supabaseKeyInput.value.trim();
+    const vapidPublicKey = els.vapidKeyInput.value.trim();
+    if (!url || !key) {
+      showToast('请填全 Supabase URL 和 Anon Key');
+      return;
+    }
+    state.cloud = { url, key, vapidPublicKey };
+    localStorage.removeItem(STORAGE_KEYS.CLOUD_DISABLED);
+    saveJSON(STORAGE_KEYS.CLOUD, state.cloud);
+    updateHeaderUI();
+    startSyncLoops();
+    closeSettingsModal();
+    showToast('已连接云端实时同步');
+  });
+
+  els.clearCloudBtn.addEventListener('click', () => {
+    state.cloud = null;
+    localStorage.removeItem(STORAGE_KEYS.CLOUD);
+    localStorage.setItem(STORAGE_KEYS.CLOUD_DISABLED, '1');
+    updateHeaderUI();
+    startSyncLoops();
+    closeSettingsModal();
+    showToast('已切回本地体验模式');
+  });
+
+  els.clearLocalMsgsBtn.addEventListener('click', () => {
+    if (!state.session) return;
+    localStorage.removeItem(getLocalMessagesKey(state.session.roomId));
+    state.messages = [];
+    renderMessages();
+    closeSettingsModal();
+    showToast('本地缓存已清空');
+  });
+
+  // 大图预览关闭
+  els.imageLightbox.addEventListener('click', () => {
+    els.imageLightbox.classList.add('hidden');
+    els.lightboxImg.src = '';
+  });
+
+  // 切回前台时立即同步一次并上报已读
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && state.session) {
+      markRoomAsRead();
+      if (isCloudEnabled()) {
+        fetchCloudMessages({ full: false });
+      }
+    }
+  });
+}
+
+function init() {
+  const cloudDisabled = localStorage.getItem(STORAGE_KEYS.CLOUD_DISABLED) === '1';
+  const savedCloud = loadJSON(STORAGE_KEYS.CLOUD);
+  if (!cloudDisabled) {
+    state.cloud = savedCloud && savedCloud.url && savedCloud.key
+      ? savedCloud
+      : { ...DEFAULT_CLOUD_CONFIG };
+  } else {
+    state.cloud = null;
+  }
+  const savedPrefs = loadJSON(STORAGE_KEYS.PREFS);
+  if (savedPrefs) state.prefs = { ...state.prefs, ...savedPrefs };
+  const savedSession = loadJSON(STORAGE_KEYS.SESSION);
+  const lastProfile = loadJSON(STORAGE_KEYS.LAST_PROFILE);
+  const urlParams = new URLSearchParams(window.location.search);
+  const inviteRoom = urlParams.get('room');
+
+  bindEvents();
+  refreshPushStatusUI();
+
+  if (inviteRoom) {
+    els.roomInput.value = inviteRoom;
+  }
+
+  if (savedSession && (!inviteRoom || savedSession.roomId === inviteRoom)) {
+    state.session = savedSession;
+    selectedAvatar = savedSession.avatar || '🌷';
+    renderAvatarInto(els.authAvatarPreview, selectedAvatar);
+    syncAvatarPickerSelection(els.avatarPicker, selectedAvatar);
+    enterChatView();
+  } else {
+    const profile = savedSession || lastProfile;
+    if (profile) {
+      els.nicknameInput.value = profile.nickname || '';
+      selectedAvatar = profile.avatar || '🌷';
+      renderAvatarInto(els.authAvatarPreview, selectedAvatar);
+      syncAvatarPickerSelection(els.avatarPicker, selectedAvatar);
+    }
+  }
+
+  // 注册 Service Worker（支持离线外壳缓存和 PWA 安装）
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+}
+
+init();
