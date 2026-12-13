@@ -1,4 +1,4 @@
-const CACHE_NAME = 'whisper-chat-v27';
+const CACHE_NAME = 'whisper-chat-v28';
 const ASSETS = [
   './',
   './index.html',
@@ -11,7 +11,7 @@ const ASSETS = [
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) =>
-      Promise.allSettled(ASSETS.map((url) => cache.add(url)))
+      Promise.allSettled(ASSETS.map((url) => cache.add(new Request(url, { cache: 'no-cache' }))))
     )
   );
   self.skipWaiting();
@@ -36,7 +36,7 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
 
   event.respondWith(
-    fetch(request)
+    fetch(new Request(request, { cache: 'no-cache' }))
       .then((response) => {
         const cloned = response.clone();
         caches.open(CACHE_NAME).then((cache) => cache.put(request, cloned));

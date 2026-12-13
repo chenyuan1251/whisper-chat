@@ -108,6 +108,7 @@ const els = {
   saveCloudBtn: document.getElementById('save-cloud-btn'),
   clearCloudBtn: document.getElementById('clear-cloud-btn'),
   clearLocalMsgsBtn: document.getElementById('clear-local-msgs-btn'),
+  forceUpdateBtn: document.getElementById('force-update-btn'),
 
   imageLightbox: document.getElementById('image-lightbox'),
   lightboxImg: document.getElementById('lightbox-img'),
@@ -2084,6 +2085,27 @@ function saveRoomSenderId(cloudRoomId, senderId) {
     closeSettingsModal();
     showToast('本地缓存已清空');
   });
+
+  if (els.forceUpdateBtn) {
+    els.forceUpdateBtn.addEventListener('click', async () => {
+      showToast('正在拉取最新版本...');
+      try {
+        if ('caches' in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map((k) => caches.delete(k)));
+        }
+        if ('serviceWorker' in navigator) {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map((r) => r.update()));
+        }
+      } catch {
+        // ignore
+      }
+      const url = new URL(window.location.href);
+      url.searchParams.set('_v', String(Date.now()));
+      window.location.replace(url.toString());
+    });
+  }
 
   // 大图预览关闭
   els.imageLightbox.addEventListener('click', () => {
