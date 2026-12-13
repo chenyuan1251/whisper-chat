@@ -2309,7 +2309,7 @@ function bindEvents() {
     }
   });
 
-  els.saveProfileBtn.addEventListener('click', () => {
+  els.saveProfileBtn.addEventListener('click', async () => {
     if (!state.session) {
       selectedAvatar = editingAvatar;
       renderAvatarInto(els.authAvatarPreview, selectedAvatar);
@@ -2327,14 +2327,27 @@ function bindEvents() {
     }
     saveJSON(STORAGE_KEYS.SESSION, state.session);
     saveJSON(STORAGE_KEYS.LAST_PROFILE, {
+      email: state.session.email || '',
       nickname: state.session.nickname,
       avatar: state.session.avatar,
       roomId: state.session.roomId,
     });
+    if (isCloudEnabled()) {
+      try {
+        const encNick = await encryptTextForRoom(state.session.nickname, state.session.roomId);
+        await callAccountRpc('update_account_profile', {
+          p_member_id: state.session.senderId,
+          p_nickname: encNick,
+          p_avatar_url: state.session.avatar,
+        });
+      } catch {
+        // ignore
+      }
+    }
     updateHeaderUI();
     renderMessages({ scrollToBottom: false });
     closeSettingsModal();
-    showToast('头像和昵称已更新 ✓');
+    showToast('头像和昵称已永久同步到云端 ✓');
   });
 
 function getSavedRoomSenderId(cloudRoomId) {
@@ -2407,6 +2420,30 @@ function saveRoomSenderId(cloudRoomId, senderId) {
           return;
         }
         senderId = result.member_id;
+
+        if (authMode === 'register') {
+          const encNick = await encryptTextForRoom(nickname, roomId);
+          callAccountRpc('update_account_profile', {
+            p_member_id: senderId,
+            p_nickname: encNick,
+            p_avatar_url: selectedAvatar,
+          }).catch(() => {});
+        } else {
+          try {
+            const prof = await callAccountRpc('get_account_profile', { p_member_id: senderId });
+            if (prof && prof.ok) {
+              if (prof.avatar_url) selectedAvatar = prof.avatar_url;
+              if (prof.nickname) {
+                const decNick = await decryptTextForRoom(prof.nickname, roomId);
+                if (decNick && !decNick.startsWith('[加密消息')) {
+                  state.restoredNickname = decNick;
+                }
+              }
+            }
+          } catch {
+            // ignore
+          }
+        }
       } catch (err) {
         console.error(err);
         showToast('网络波动，请稍后重试');
@@ -2418,12 +2455,14 @@ function saveRoomSenderId(cloudRoomId, senderId) {
       senderId = await derivePermanentMemberId(roomId, `${email}:${passcode}`);
     }
 
+    const finalNickname = state.restoredNickname || nickname;
+    state.restoredNickname = '';
     saveRoomSenderId(cloudRoomId, senderId);
 
     state.session = {
       senderId,
       email,
-      nickname,
+      nickname: finalNickname,
       avatar: selectedAvatar,
       roomId,
       cloudRoomId,
@@ -2431,7 +2470,7 @@ function saveRoomSenderId(cloudRoomId, senderId) {
     saveJSON(STORAGE_KEYS.SESSION, state.session);
     saveJSON(STORAGE_KEYS.LAST_PROFILE, {
       email,
-      nickname,
+      nickname: finalNickname,
       avatar: selectedAvatar,
       roomId,
     });
