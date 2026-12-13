@@ -1660,6 +1660,7 @@ function leaveChatTemporarily() {
   state.session = null;
   state.messages = [];
   localStorage.removeItem(STORAGE_KEYS.SESSION);
+  if (els.currentSessionInfo) els.currentSessionInfo.textContent = '未进入房间';
 
   els.chatView.classList.add('hidden');
   els.authView.classList.remove('hidden');
@@ -1857,7 +1858,7 @@ function bindEvents() {
   });
   els.openSettingsBtn.addEventListener('click', openSettingsModal);
   els.leaveRoomBtn.addEventListener('click', leaveChatTemporarily);
-  els.openCloudFromAuth.addEventListener('click', openSettingsModal);
+  if (els.openCloudFromAuth) els.openCloudFromAuth.addEventListener('click', openSettingsModal);
   els.closeSettingsBtn.addEventListener('click', closeSettingsModal);
   els.settingsModal.addEventListener('click', (e) => {
     if (e.target === els.settingsModal) closeSettingsModal();
