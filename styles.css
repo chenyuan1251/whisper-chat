@@ -655,6 +655,14 @@ html, body {
   word-break: break-word;
   white-space: pre-wrap;
   box-shadow: var(--shadow-bubble);
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: transform 0.15s ease;
+}
+
+.msg-bubble.pressing {
+  transform: scale(0.96);
 }
 
 .msg-row.me .msg-bubble {

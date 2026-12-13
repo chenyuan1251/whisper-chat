@@ -764,15 +764,27 @@ function renderMessages({ scrollToBottom = true } = {}) {
     const bubble = document.createElement('div');
     bubble.className = 'msg-bubble';
 
-    // 长按气泡也可快捷引用
+    // 长按气泡触发引用（手机端长按 380ms / 电脑端右键）
     let pressTimer = null;
     bubble.addEventListener('touchstart', () => {
+      bubble.classList.add('pressing');
       pressTimer = setTimeout(() => {
+        bubble.classList.remove('pressing');
         setReplyTarget(msg);
-      }, 420);
+      }, 380);
     }, { passive: true });
-    bubble.addEventListener('touchend', () => clearTimeout(pressTimer));
-    bubble.addEventListener('touchmove', () => clearTimeout(pressTimer));
+    bubble.addEventListener('touchend', () => {
+      bubble.classList.remove('pressing');
+      clearTimeout(pressTimer);
+    });
+    bubble.addEventListener('touchmove', () => {
+      bubble.classList.remove('pressing');
+      clearTimeout(pressTimer);
+    });
+    bubble.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      setReplyTarget(msg);
+    });
 
     if (msg.reply_to && msg.reply_to.preview) {
       const quoteEl = document.createElement('div');
@@ -825,25 +837,13 @@ function renderMessages({ scrollToBottom = true } = {}) {
 
     wrap.appendChild(bubble);
 
-    const metaRow = document.createElement('div');
-    metaRow.className = 'msg-meta-row';
-
     if (isMe) {
       const read = isMessageReadByOther(msg);
       const statusEl = document.createElement('div');
       statusEl.className = `msg-status ${read ? 'read' : ''}`;
       statusEl.textContent = read ? '✓ 已读' : '未读';
-      metaRow.appendChild(statusEl);
+      wrap.appendChild(statusEl);
     }
-
-    const replyTrigger = document.createElement('button');
-    replyTrigger.type = 'button';
-    replyTrigger.className = 'msg-reply-trigger';
-    replyTrigger.textContent = '↩ 引用';
-    replyTrigger.addEventListener('click', () => setReplyTarget(msg));
-    metaRow.appendChild(replyTrigger);
-
-    wrap.appendChild(metaRow);
 
     row.appendChild(avatarEl);
     row.appendChild(wrap);
