@@ -1,4 +1,4 @@
-const CACHE_NAME = 'whisper-chat-v9';
+const CACHE_NAME = 'whisper-chat-v10';
 const ASSETS = [
   './',
   './index.html',
@@ -69,7 +69,7 @@ self.addEventListener('push', (event) => {
       tag: payload.roomId ? `whisper-room-${payload.roomId}` : 'whisper-chat',
       renotify: true,
       data: {
-        url: payload.roomId ? `./?room=${encodeURIComponent(payload.roomId)}` : './',
+        url: './',
       },
     })
   );

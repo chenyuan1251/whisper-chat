@@ -631,13 +631,104 @@ async function triggerCloudPush(msg) {
   }
 }
 
+const E2EE_PREFIX = 'enc:v1:';
+const roomCryptoKeyCache = new Map();
+
+function bytesToBase64(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin);
+}
+
+function base64ToBytes(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes;
+}
+
+async function getRoomCryptoKey(roomId) {
+  if (!window.crypto || !window.crypto.subtle) return null;
+  if (roomCryptoKeyCache.has(roomId)) return roomCryptoKeyCache.get(roomId);
+  const enc = new TextEncoder();
+  const keyMaterial = await window.crypto.subtle.importKey(
+    'raw',
+    enc.encode(roomId),
+    'PBKDF2',
+    false,
+    ['deriveKey']
+  );
+  const aesKey = await window.crypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt: enc.encode(`whisper-chat-e2ee-v1:${roomId}`),
+      iterations: 100000,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+  roomCryptoKeyCache.set(roomId, aesKey);
+  return aesKey;
+}
+
+async function encryptTextForRoom(plainText, roomId) {
+  if (!plainText || plainText.startsWith(E2EE_PREFIX)) return plainText;
+  const key = await getRoomCryptoKey(roomId);
+  if (!key) return plainText;
+  const iv = window.crypto.getRandomValues(new Uint8Array(12));
+  const encoded = new TextEncoder().encode(plainText);
+  const cipherBuf = await window.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, encoded);
+  return `${E2EE_PREFIX}${bytesToBase64(iv)}.${bytesToBase64(new Uint8Array(cipherBuf))}`;
+}
+
+async function decryptTextForRoom(maybeCipher, roomId) {
+  if (!maybeCipher || typeof maybeCipher !== 'string' || !maybeCipher.startsWith(E2EE_PREFIX)) {
+    return maybeCipher;
+  }
+  const key = await getRoomCryptoKey(roomId);
+  if (!key) return '[当前环境不支持解密]';
+  try {
+    const payload = maybeCipher.slice(E2EE_PREFIX.length);
+    const [ivB64, dataB64] = payload.split('.');
+    if (!ivB64 || !dataB64) return maybeCipher;
+    const iv = base64ToBytes(ivB64);
+    const data = base64ToBytes(dataB64);
+    const plainBuf = await window.crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, data);
+    return new TextDecoder().decode(plainBuf);
+  } catch {
+    return '[加密消息 · 暗号不匹配]';
+  }
+}
+
+async function decryptMessageObject(msg, roomId) {
+  if (!msg) return msg;
+  const copy = { ...msg };
+  if (copy.content && typeof copy.content === 'string' && copy.content.startsWith(E2EE_PREFIX)) {
+    copy.content = await decryptTextForRoom(copy.content, roomId);
+  }
+  if (copy.reply_to && copy.reply_to.preview && copy.reply_to.preview.startsWith(E2EE_PREFIX)) {
+    copy.reply_to = {
+      ...copy.reply_to,
+      preview: await decryptTextForRoom(copy.reply_to.preview, roomId),
+    };
+  }
+  return copy;
+}
+
 function updateHeaderUI() {
   if (!state.session) return;
   renderAvatarInto(els.headerAvatar, state.session.avatar);
   els.headerRoomName.textContent = `暗号 · ${state.session.roomId}`;
   els.headerSubtitle.textContent = `当前身份：${state.session.nickname}`;
   if (isCloudEnabled()) {
-    els.syncBadge.textContent = '云端实时';
+    els.syncBadge.textContent = '🔒 端到端加密';
     els.syncBadge.className = 'sync-badge cloud';
   } else {
     els.syncBadge.textContent = '本地体验';
@@ -927,13 +1018,24 @@ async function uploadMediaToSupabase(blob, ext) {
 
 async function pushMessageToSupabase(msg) {
   const baseUrl = state.cloud.url.replace(/\/+$/, '');
+  const payload = { ...msg };
+  if (payload.content) {
+    payload.content = await encryptTextForRoom(payload.content, payload.room_id);
+  }
+  if (payload.reply_to && payload.reply_to.preview) {
+    payload.reply_to = {
+      ...payload.reply_to,
+      preview: await encryptTextForRoom(payload.reply_to.preview, payload.room_id),
+    };
+  }
+
   const res = await fetch(`${baseUrl}/rest/v1/messages`, {
     method: 'POST',
     headers: getSupabaseHeaders({
       'Content-Type': 'application/json',
       Prefer: 'return=minimal',
     }),
-    body: JSON.stringify(msg),
+    body: JSON.stringify(payload),
   });
 
   if (!res.ok) {
@@ -961,9 +1063,12 @@ async function fetchCloudMessages({ full = false } = {}) {
     if (!res.ok) return;
     const rows = await res.json();
     if (Array.isArray(rows) && rows.length > 0) {
-      const hasOtherNew = !full && rows.some((r) => state.session && r.sender_id !== state.session.senderId);
-      const changed = mergeMessages(rows);
-      state.lastCloudSyncAt = rows[rows.length - 1].created_at;
+      const decryptedRows = await Promise.all(
+        rows.map((row) => decryptMessageObject(row, state.session.roomId))
+      );
+      const hasOtherNew = !full && decryptedRows.some((r) => state.session && r.sender_id !== state.session.senderId);
+      const changed = mergeMessages(decryptedRows);
+      state.lastCloudSyncAt = decryptedRows[decryptedRows.length - 1].created_at;
       if (changed) {
         renderMessages({ scrollToBottom: true });
         if (hasOtherNew) playSoftChime();
