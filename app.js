@@ -729,12 +729,14 @@ function updateHeaderUI() {
   renderAvatarInto(els.headerAvatar, state.session.avatar);
   els.headerRoomName.textContent = `暗号 · ${state.session.roomId}`;
   els.headerSubtitle.textContent = `当前身份：${state.session.nickname}`;
-  if (isCloudEnabled()) {
-    els.syncBadge.textContent = '🔒 加密';
-    els.syncBadge.className = 'sync-badge cloud';
-  } else {
-    els.syncBadge.textContent = '本地体验';
-    els.syncBadge.className = 'sync-badge local';
+  if (els.syncBadge) {
+    if (isCloudEnabled()) {
+      els.syncBadge.textContent = '🔒 AES-256 已开启';
+      els.syncBadge.className = 'sync-badge cloud';
+    } else {
+      els.syncBadge.textContent = '本地体验';
+      els.syncBadge.className = 'sync-badge local';
+    }
   }
   els.currentSessionInfo.textContent = `${state.session.nickname} ｜ 房间暗号：${state.session.roomId}`;
 }
