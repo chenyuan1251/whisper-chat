@@ -303,7 +303,7 @@
             <div class="settings-row">
               <div class="settings-row-info">
                 <span class="settings-row-label">刷新到最新版</span>
-                <span class="settings-row-sub">当前版本 v33</span>
+                <span class="settings-row-sub">当前版本 v34</span>
               </div>
               <button type="button" id="force-update-btn" class="chip-btn">检查更新</button>
             </div>
@@ -397,6 +397,18 @@
             </div>
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- 长按消息操作菜单 -->
+    <div id="msg-action-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="action-sheet">
+        <div class="action-sheet-group">
+          <button type="button" id="action-reply-btn" class="action-sheet-btn">↩ 引用回复</button>
+          <button type="button" id="action-copy-btn" class="action-sheet-btn">📋 复制文字</button>
+          <button type="button" id="action-edit-btn" class="action-sheet-btn">✏️ 编辑消息</button>
+        </div>
+        <button type="button" id="action-cancel-btn" class="action-sheet-cancel">取消</button>
       </div>
     </div>
 

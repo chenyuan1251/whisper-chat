@@ -1166,6 +1166,59 @@ html, body {
   border-radius: 14px;
 }
 
+/* 长按消息底部操作菜单 */
+.action-sheet {
+  width: 100%;
+  max-width: 480px;
+  padding: 0 12px calc(14px + var(--safe-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.action-sheet-group {
+  background: rgba(255, 253, 249, 0.96);
+  border-radius: 16px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.action-sheet-btn {
+  width: 100%;
+  height: 48px;
+  border: none;
+  background: transparent;
+  font-size: 15.5px;
+  font-weight: 500;
+  color: var(--text-main);
+  cursor: pointer;
+}
+
+.action-sheet-btn + .action-sheet-btn {
+  border-top: 1px solid rgba(90, 66, 56, 0.08);
+}
+
+.action-sheet-btn:active {
+  background: var(--bg-soft);
+}
+
+.action-sheet-btn.danger {
+  color: #C24D3A;
+}
+
+.action-sheet-cancel {
+  width: 100%;
+  height: 46px;
+  border: none;
+  border-radius: 16px;
+  background: #FFFDF9;
+  font-size: 15.5px;
+  font-weight: 600;
+  color: var(--text-sub);
+  cursor: pointer;
+}
+
 /* 表情与表情包面板 */
 .emoji-panel {
   background: var(--bg-elevated);

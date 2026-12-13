@@ -38,6 +38,8 @@ const state = {
   peerPresence: null, // { is_online, last_seen_at }
   presenceTimer: null,
   replyTarget: null, // { id, sender_name, type, preview }
+  editingMsg: null,  // 正在编辑的消息对象
+  actionMenuMsg: null, // 长按操作菜单当前选中的消息
   voiceMode: false,
   isRecording: false,
   mediaRecorder: null,
@@ -135,6 +137,12 @@ const els = {
   resetNewPwdInput: document.getElementById('reset-new-pwd-input'),
   resetConfirmPwdInput: document.getElementById('reset-confirm-pwd-input'),
   confirmResetPwdBtn: document.getElementById('confirm-reset-pwd-btn'),
+  msgActionModal: document.getElementById('msg-action-modal'),
+  actionReplyBtn: document.getElementById('action-reply-btn'),
+  actionCopyBtn: document.getElementById('action-copy-btn'),
+  actionEditBtn: document.getElementById('action-edit-btn'),
+  actionDeleteBtn: document.getElementById('action-delete-btn'),
+  actionCancelBtn: document.getElementById('action-cancel-btn'),
 
   imageLightbox: document.getElementById('image-lightbox'),
   lightboxImg: document.getElementById('lightbox-img'),
@@ -1130,9 +1138,12 @@ function getMessagePreviewText(msg) {
 function setReplyTarget(msg) {
   if (!msg) {
     state.replyTarget = null;
-    els.replyBar.classList.add('hidden');
+    if (!state.editingMsg) {
+      els.replyBar.classList.add('hidden');
+    }
     return;
   }
+  state.editingMsg = null;
   state.replyTarget = {
     id: msg.id,
     sender_name: msg.sender_name || '对方',
@@ -1144,6 +1155,112 @@ function setReplyTarget(msg) {
   els.replyBar.classList.remove('hidden');
   if (state.voiceMode) setVoiceMode(false);
   els.messageInput.focus();
+}
+
+function setEditingTarget(msg) {
+  if (!msg) {
+    state.editingMsg = null;
+    if (!state.replyTarget) {
+      els.replyBar.classList.add('hidden');
+    }
+    return;
+  }
+  state.replyTarget = null;
+  state.editingMsg = msg;
+  els.replyBarSender.textContent = '✏️ 正在编辑消息';
+  els.replyBarText.textContent = getMessagePreviewText(msg);
+  els.replyBar.classList.remove('hidden');
+  if (state.voiceMode) setVoiceMode(false);
+  els.messageInput.value = msg.content || '';
+  els.messageInput.style.height = 'auto';
+  els.messageInput.style.height = `${Math.min(els.messageInput.scrollHeight, 112)}px`;
+  els.messageInput.focus();
+}
+
+function openMsgActionMenu(msg) {
+  if (!msg || !els.msgActionModal) return;
+  state.actionMenuMsg = msg;
+  const isMe = Boolean(state.session && msg.sender_id === state.session.senderId);
+  const isText = msg.type === 'text';
+  if (els.actionCopyBtn) els.actionCopyBtn.classList.toggle('hidden', !isText);
+  if (els.actionEditBtn) els.actionEditBtn.classList.toggle('hidden', !(isMe && isText));
+  if (els.actionDeleteBtn) els.actionDeleteBtn.classList.toggle('hidden', !isMe);
+  els.msgActionModal.classList.remove('hidden');
+}
+
+function closeMsgActionMenu() {
+  state.actionMenuMsg = null;
+  if (els.msgActionModal) els.msgActionModal.classList.add('hidden');
+}
+
+async function submitEditMessage(msg, newText) {
+  if (!state.session || !msg) return;
+  const trimmed = newText.trim();
+  if (!trimmed) {
+    showToast('消息内容不能为空');
+    return;
+  }
+  const nowIso = new Date().toISOString();
+  const target = state.messages.find((m) => m.id === msg.id);
+  if (target) {
+    target.content = trimmed;
+    target.edited_at = nowIso;
+    saveLocalMessages(state.session.roomId, state.messages);
+    renderMessages({ scrollToBottom: false });
+  }
+  if (state.channel) {
+    state.channel.postMessage({
+      type: 'edit_message',
+      payload: { id: msg.id, content: trimmed, edited_at: nowIso },
+    });
+  }
+  if (isCloudEnabled()) {
+    try {
+      const cloudRoomId = await getActiveCloudRoomId();
+      const encContent = await encryptTextForRoom(trimmed, state.session.roomId);
+      const result = await callAccountRpc('edit_room_message', {
+        p_room_id: cloudRoomId,
+        p_msg_id: msg.id,
+        p_sender_id: state.session.senderId,
+        p_new_content: encContent,
+      });
+      if (!result || !result.ok) {
+        showToast((result && result.message) || '云端编辑失败');
+        return;
+      }
+      showToast('已修改 ✓');
+    } catch {
+      showToast('云端编辑失败，请检查网络');
+    }
+  }
+}
+
+async function submitDeleteMessage(msg) {
+  if (!state.session || !msg) return;
+  state.messages = state.messages.filter((m) => m.id !== msg.id);
+  saveLocalMessages(state.session.roomId, state.messages);
+  renderMessages({ scrollToBottom: false });
+
+  if (state.channel) {
+    state.channel.postMessage({ type: 'delete_message', payload: { id: msg.id } });
+  }
+  if (isCloudEnabled()) {
+    try {
+      const cloudRoomId = await getActiveCloudRoomId();
+      const result = await callAccountRpc('delete_room_message', {
+        p_room_id: cloudRoomId,
+        p_msg_id: msg.id,
+        p_sender_id: state.session.senderId,
+      });
+      if (!result || !result.ok) {
+        showToast((result && result.message) || '云端删除失败');
+        return;
+      }
+      showToast('已撤回并删除 ✓');
+    } catch {
+      showToast('云端删除失败，请检查网络');
+    }
+  }
 }
 
 function scrollToQuotedMessage(msgId) {
@@ -1217,13 +1334,13 @@ function renderMessages({ scrollToBottom = true } = {}) {
     const bubble = document.createElement('div');
     bubble.className = 'msg-bubble';
 
-    // 长按气泡触发引用（手机端长按 380ms / 电脑端右键）
+    // 长按气泡弹出操作菜单（引用 / 复制 / 编辑 / 删除）
     let pressTimer = null;
     bubble.addEventListener('touchstart', () => {
       bubble.classList.add('pressing');
       pressTimer = setTimeout(() => {
         bubble.classList.remove('pressing');
-        setReplyTarget(msg);
+        openMsgActionMenu(msg);
       }, 380);
     }, { passive: true });
     bubble.addEventListener('touchend', () => {
@@ -1236,7 +1353,7 @@ function renderMessages({ scrollToBottom = true } = {}) {
     });
     bubble.addEventListener('contextmenu', (e) => {
       e.preventDefault();
-      setReplyTarget(msg);
+      openMsgActionMenu(msg);
     });
 
     if (msg.reply_to && msg.reply_to.preview) {
@@ -1304,13 +1421,14 @@ function renderMessages({ scrollToBottom = true } = {}) {
 
     const statusEl = document.createElement('div');
     const clockText = formatClockOnly(msg.created_at);
+    const editedTag = msg.edited_at ? ' · 已编辑' : '';
     if (isMe) {
       const read = isMessageReadByOther(msg);
       statusEl.className = `msg-status ${read ? 'read' : ''}`;
-      statusEl.innerHTML = `<span class="msg-time">${clockText}</span> · ${read ? '✓ 已读' : '未读'}`;
+      statusEl.innerHTML = `<span class="msg-time">${clockText}${editedTag}</span> · ${read ? '✓ 已读' : '未读'}`;
     } else {
       statusEl.className = 'msg-status';
-      statusEl.textContent = clockText;
+      statusEl.textContent = `${clockText}${editedTag}`;
     }
     wrap.appendChild(statusEl);
 
@@ -1467,9 +1585,6 @@ async function fetchCloudMessages({ full = false } = {}) {
     order: 'created_at.asc',
     limit: '150',
   });
-  if (!full && state.lastCloudSyncAt) {
-    params.set('created_at', `gt.${state.lastCloudSyncAt}`);
-  }
 
   try {
     const res = await fetch(`${baseUrl}/rest/v1/messages?${params.toString()}`, {
@@ -1477,17 +1592,37 @@ async function fetchCloudMessages({ full = false } = {}) {
     });
     if (!res.ok) return;
     const rows = await res.json();
-    if (Array.isArray(rows) && rows.length > 0) {
+    if (Array.isArray(rows)) {
       const decryptedRows = await Promise.all(
         rows.map((row) => decryptMessageObject(row, state.session.roomId))
       );
-      const hasOtherNew = !full && decryptedRows.some((r) => state.session && r.sender_id !== state.session.senderId);
-      const changed = mergeMessages(decryptedRows);
-      state.lastCloudSyncAt = decryptedRows[decryptedRows.length - 1].created_at;
-      if (changed) {
-        renderMessages({ scrollToBottom: true });
+      const prevMap = new Map(state.messages.map((m) => [m.id, m]));
+      let hasNewMsg = false;
+      let hasOtherNew = false;
+      let hasAnyDiff = decryptedRows.length !== state.messages.length;
+
+      for (const r of decryptedRows) {
+        const old = prevMap.get(r.id);
+        if (!old) {
+          hasNewMsg = true;
+          hasAnyDiff = true;
+          if (!full && state.session && r.sender_id !== state.session.senderId) {
+            hasOtherNew = true;
+          }
+        } else if (old.content !== r.content || old.edited_at !== r.edited_at) {
+          hasAnyDiff = true;
+        }
+      }
+
+      if (hasAnyDiff) {
+        state.messages = decryptedRows;
+        saveLocalMessages(state.session.roomId, state.messages);
+        renderMessages({ scrollToBottom: hasNewMsg || full });
         if (hasOtherNew) playSoftChime();
-        markRoomAsRead();
+        if (hasNewMsg) markRoomAsRead();
+      }
+      if (decryptedRows.length > 0) {
+        state.lastCloudSyncAt = decryptedRows[decryptedRows.length - 1].created_at;
       }
     }
   } catch (err) {
@@ -1535,6 +1670,20 @@ function startSyncLoops() {
         if (readerId && lastReadAt && mergeReceipts({ [readerId]: lastReadAt })) {
           renderMessages({ scrollToBottom: false });
         }
+      } else if (event.data && event.data.type === 'edit_message') {
+        const { id, content, edited_at } = event.data.payload || {};
+        const target = state.messages.find((m) => m.id === id);
+        if (target) {
+          target.content = content;
+          target.edited_at = edited_at;
+          saveLocalMessages(state.session.roomId, state.messages);
+          renderMessages({ scrollToBottom: false });
+        }
+      } else if (event.data && event.data.type === 'delete_message') {
+        const { id } = event.data.payload || {};
+        state.messages = state.messages.filter((m) => m.id !== id);
+        saveLocalMessages(state.session.roomId, state.messages);
+        renderMessages({ scrollToBottom: false });
       } else if (event.data && event.data.type === 'presence') {
         const p = event.data.payload;
         if (p && state.session && p.member_id !== state.session.senderId) {
@@ -1607,6 +1756,12 @@ function handleSendText() {
   if (!text) return;
   els.messageInput.value = '';
   els.messageInput.style.height = 'auto';
+  if (state.editingMsg) {
+    const editing = state.editingMsg;
+    setEditingTarget(null);
+    submitEditMessage(editing, text);
+    return;
+  }
   sendMessage({ type: 'text', content: text });
 }
 
@@ -2314,8 +2469,58 @@ function saveRoomSenderId(cloudRoomId, senderId) {
     });
   }
 
-  // 发送文字 & 取消引用（阻止发送按钮抢走焦点，避免 iPhone 键盘每次发送后自动收起）
-  els.cancelReplyBtn.addEventListener('click', () => setReplyTarget(null));
+  // 发送文字 & 取消引用/编辑（阻止发送按钮抢走焦点，避免 iPhone 键盘每次发送后自动收起）
+  els.cancelReplyBtn.addEventListener('click', () => {
+    if (state.editingMsg) {
+      setEditingTarget(null);
+      els.messageInput.value = '';
+      els.messageInput.style.height = 'auto';
+    } else {
+      setReplyTarget(null);
+    }
+  });
+
+  // 长按消息操作菜单按钮
+  if (els.actionCancelBtn) els.actionCancelBtn.addEventListener('click', closeMsgActionMenu);
+  if (els.msgActionModal) {
+    els.msgActionModal.addEventListener('click', (e) => {
+      if (e.target === els.msgActionModal) closeMsgActionMenu();
+    });
+  }
+  if (els.actionReplyBtn) {
+    els.actionReplyBtn.addEventListener('click', () => {
+      const msg = state.actionMenuMsg;
+      closeMsgActionMenu();
+      if (msg) setReplyTarget(msg);
+    });
+  }
+  if (els.actionCopyBtn) {
+    els.actionCopyBtn.addEventListener('click', async () => {
+      const msg = state.actionMenuMsg;
+      closeMsgActionMenu();
+      if (!msg || !msg.content) return;
+      try {
+        await navigator.clipboard.writeText(msg.content);
+        showToast('已复制文字');
+      } catch {
+        showToast('复制失败');
+      }
+    });
+  }
+  if (els.actionEditBtn) {
+    els.actionEditBtn.addEventListener('click', () => {
+      const msg = state.actionMenuMsg;
+      closeMsgActionMenu();
+      if (msg) setEditingTarget(msg);
+    });
+  }
+  if (els.actionDeleteBtn) {
+    els.actionDeleteBtn.addEventListener('click', () => {
+      const msg = state.actionMenuMsg;
+      closeMsgActionMenu();
+      if (msg) submitDeleteMessage(msg);
+    });
+  }
   els.sendBtn.addEventListener('mousedown', (e) => e.preventDefault());
   els.sendBtn.addEventListener('touchstart', (e) => {
     if (document.activeElement === els.messageInput) {
