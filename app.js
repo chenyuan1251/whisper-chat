@@ -28,6 +28,7 @@ const state = {
   cloud: null,   // { url, key, vapidPublicKey }
   prefs: { soundEnabled: true, autoLeaveOnHide: true },
   isPickingFile: false,
+  idleLockTimer: null,
   stickers: [],  // [{ id, url }]
   emojiPanelOpen: false,
   pushSubscribed: false,
@@ -1929,6 +1930,25 @@ async function verifyAndJoinCloudRoom(cloudRoomId, memberId) {
   }
 }
 
+const IDLE_LOCK_MS = 2 * 60 * 1000; // 2 分钟无操作自动退出防偷看
+
+function clearIdleLockTimer() {
+  if (state.idleLockTimer) {
+    clearTimeout(state.idleLockTimer);
+    state.idleLockTimer = null;
+  }
+}
+
+function resetIdleLockTimer() {
+  clearIdleLockTimer();
+  if (!state.session || state.prefs.autoLeaveOnHide === false) return;
+  state.idleLockTimer = setTimeout(() => {
+    if (state.session && !state.isPickingFile && state.prefs.autoLeaveOnHide !== false) {
+      leaveChatTemporarily({ silent: true });
+    }
+  }, IDLE_LOCK_MS);
+}
+
 function enterChatView() {
   els.authView.classList.add('hidden');
   els.chatView.classList.remove('hidden');
@@ -1939,6 +1959,7 @@ function enterChatView() {
   renderMessages({ scrollToBottom: true });
   startSyncLoops();
   markRoomAsRead();
+  resetIdleLockTimer();
   // 如果已开启过锁屏推送，静默把订阅同步到最新哈希 room_id
   if (isCloudEnabled() && 'serviceWorker' in navigator && 'PushManager' in window) {
     navigator.serviceWorker.ready
@@ -1952,6 +1973,7 @@ function enterChatView() {
 
 // 临时退出聊天框：隐藏聊天界面、清除自动登录态，但完整保留本地与云端聊天记录
 function leaveChatTemporarily({ silent = false } = {}) {
+  clearIdleLockTimer();
   reportMyPresence(false, { keepalive: true });
   if (state.isRecording) stopRecording();
   if (state.playingAudio) {
@@ -2377,9 +2399,22 @@ function saveRoomSenderId(cloudRoomId, senderId) {
       state.prefs.autoLeaveOnHide = state.prefs.autoLeaveOnHide === false;
       saveJSON(STORAGE_KEYS.PREFS, state.prefs);
       refreshPushStatusUI();
-      showToast(state.prefs.autoLeaveOnHide ? '已开启：切后台自动退出小窝' : '已关闭切后台自动退出');
+      if (state.prefs.autoLeaveOnHide) {
+        resetIdleLockTimer();
+        showToast('已开启：切后台或 2 分钟无操作自动退出');
+      } else {
+        clearIdleLockTimer();
+        showToast('已关闭自动防偷看退出');
+      }
     });
   }
+
+  // 用户有交互动作时重置 2 分钟闲置计时器
+  ['touchstart', 'pointerdown', 'keydown', 'scroll'].forEach((evtName) => {
+    window.addEventListener(evtName, () => {
+      if (state.session) resetIdleLockTimer();
+    }, { passive: true });
+  });
   els.openSettingsBtn.addEventListener('click', openSettingsModal);
   els.leaveRoomBtn.addEventListener('click', leaveChatTemporarily);
   if (els.openCloudFromAuth) els.openCloudFromAuth.addEventListener('click', openSettingsModal);
