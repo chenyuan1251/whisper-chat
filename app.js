@@ -789,14 +789,21 @@ async function decryptTextForRoom(maybeCipher, roomId) {
 async function decryptMessageObject(msg, roomId) {
   if (!msg) return msg;
   const copy = { ...msg };
+  if (copy.sender_name && typeof copy.sender_name === 'string' && copy.sender_name.startsWith(E2EE_PREFIX)) {
+    copy.sender_name = await decryptTextForRoom(copy.sender_name, roomId);
+  }
   if (copy.content && typeof copy.content === 'string' && copy.content.startsWith(E2EE_PREFIX)) {
     copy.content = await decryptTextForRoom(copy.content, roomId);
   }
-  if (copy.reply_to && copy.reply_to.preview && copy.reply_to.preview.startsWith(E2EE_PREFIX)) {
-    copy.reply_to = {
-      ...copy.reply_to,
-      preview: await decryptTextForRoom(copy.reply_to.preview, roomId),
-    };
+  if (copy.reply_to) {
+    const nextReply = { ...copy.reply_to };
+    if (nextReply.sender_name && typeof nextReply.sender_name === 'string' && nextReply.sender_name.startsWith(E2EE_PREFIX)) {
+      nextReply.sender_name = await decryptTextForRoom(nextReply.sender_name, roomId);
+    }
+    if (nextReply.preview && typeof nextReply.preview === 'string' && nextReply.preview.startsWith(E2EE_PREFIX)) {
+      nextReply.preview = await decryptTextForRoom(nextReply.preview, roomId);
+    }
+    copy.reply_to = nextReply;
   }
   return copy;
 }
@@ -1141,14 +1148,21 @@ async function pushMessageToSupabase(msg) {
   const baseUrl = state.cloud.url.replace(/\/+$/, '');
   const cloudRoomId = await getActiveCloudRoomId();
   const payload = { ...msg, room_id: cloudRoomId };
+  if (payload.sender_name) {
+    payload.sender_name = await encryptTextForRoom(payload.sender_name, state.session.roomId);
+  }
   if (payload.content) {
     payload.content = await encryptTextForRoom(payload.content, state.session.roomId);
   }
-  if (payload.reply_to && payload.reply_to.preview) {
-    payload.reply_to = {
-      ...payload.reply_to,
-      preview: await encryptTextForRoom(payload.reply_to.preview, state.session.roomId),
-    };
+  if (payload.reply_to) {
+    const encReply = { ...payload.reply_to };
+    if (encReply.sender_name) {
+      encReply.sender_name = await encryptTextForRoom(encReply.sender_name, state.session.roomId);
+    }
+    if (encReply.preview) {
+      encReply.preview = await encryptTextForRoom(encReply.preview, state.session.roomId);
+    }
+    payload.reply_to = encReply;
   }
 
   const res = await fetch(`${baseUrl}/rest/v1/messages`, {
