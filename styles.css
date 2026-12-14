@@ -1232,6 +1232,278 @@ html, body {
   cursor: pointer;
 }
 
+/* ==================== 登录后主框架（底部双 Tab：小窝 / 我的） ==================== */
+.home-view {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+  background: #F6F1EB;
+}
+
+.tab-pane {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.home-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: calc(22px + var(--safe-top)) 16px 12px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.home-header h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+}
+
+.home-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 14px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.enter-room-card {
+  background: var(--bg-elevated);
+  border-radius: 18px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-bubble);
+}
+
+.enter-room-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-sub);
+  margin-bottom: 8px;
+}
+
+.enter-room-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rooms-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 2px 4px 0;
+}
+
+.room-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.room-list-empty {
+  text-align: center;
+  padding: 36px 20px;
+  color: var(--text-muted);
+  font-size: 13.5px;
+  line-height: 1.7;
+  background: rgba(255, 253, 249, 0.7);
+  border-radius: 18px;
+  border: 1px dashed var(--border);
+}
+
+/* 一个房间一行：柔和模糊隐私卡片 + 未读消息数 */
+.room-row-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 14px;
+  background: rgba(255, 253, 249, 0.88);
+  border-radius: 18px;
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-bubble);
+  cursor: pointer;
+  transition: transform 0.12s, background 0.15s;
+}
+
+.room-row-card:active {
+  transform: scale(0.985);
+  background: #FFFFFF;
+}
+
+.room-row-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  overflow: hidden;
+  flex-shrink: 0;
+  box-shadow: 0 4px 12px rgba(226, 125, 96, 0.2);
+}
+
+.room-row-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.room-row-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.room-row-title-blur {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.room-row-label {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.room-blur-mask {
+  font-size: 12.5px;
+  color: var(--text-sub);
+  filter: blur(4.2px);
+  user-select: none;
+  letter-spacing: 1px;
+}
+
+.room-row-preview-blur {
+  font-size: 12px;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.room-row-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.room-unread-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  background: var(--bubble-me);
+  color: #FFFFFF;
+  box-shadow: 0 3px 10px rgba(226, 125, 96, 0.3);
+  white-space: nowrap;
+}
+
+.room-unread-pill.zero {
+  background: var(--bg-soft);
+  color: var(--text-muted);
+  font-weight: 500;
+  box-shadow: none;
+}
+
+.room-time-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 「我的」顶部资料卡 */
+.mine-hero {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-bottom: 6px;
+}
+
+.mine-hero-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.mine-nickname {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mine-email {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 底部双 Tab 导航栏 */
+.bottom-tabbar {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 6px 12px calc(8px + var(--safe-bottom));
+  background: var(--bg-elevated);
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.tabbar-btn {
+  position: relative;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 4px 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tabbar-btn.active {
+  color: var(--accent-strong);
+}
+
+.nav-unread-dot {
+  position: absolute;
+  top: 2px;
+  left: calc(50% + 10px);
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #DF5A42;
+  color: #FFFFFF;
+  font-size: 10px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 /* 表情与表情包面板 */
 .emoji-panel {
   background: var(--bg-elevated);

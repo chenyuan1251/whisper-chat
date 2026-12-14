@@ -15,7 +15,7 @@
 </head>
 <body>
   <div id="app" class="app-shell">
-    <!-- 入场/私密房间暗号页 -->
+    <!-- 1. 邮箱登录 / 首次注册页（未登录时显示） -->
     <section id="auth-view" class="auth-view">
       <div class="auth-card">
         <div class="brand-badge">
@@ -24,25 +24,8 @@
         <h1 class="brand-title">小窝 · 密语</h1>
         <p class="brand-subtitle">只属于你们两个人的温馨私密空间</p>
 
-        <div id="quick-unlock-box" class="auth-form hidden">
-          <div style="text-align:center;margin-bottom:4px;">
-            <div id="unlock-avatar-preview" class="avatar-preview-lg" style="margin:0 auto 8px;">🌷</div>
-            <div id="unlock-welcome-text" style="font-size:15px;font-weight:600;color:var(--text-main);">欢迎回来</div>
-            <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">已验证邮箱账号 · 输入房间暗号即可进入</div>
-          </div>
-          <div class="field-group">
-            <label for="unlock-room-input">专属房间暗号</label>
-            <input id="unlock-room-input" type="password" placeholder="输入房间暗号进入小窝" maxlength="32" />
-          </div>
-          <button type="button" id="quick-unlock-btn" class="primary-btn">进入小窝</button>
-          <div class="auth-footer" style="margin-top:4px;">
-            <button type="button" id="switch-email-account-btn" class="text-link-btn">切换其他邮箱账号</button>
-          </div>
-        </div>
-
-        <div id="full-auth-box">
         <div class="auth-tabs" role="tablist">
-          <button type="button" id="tab-login" class="auth-tab active" data-mode="login">登录小窝</button>
+          <button type="button" id="tab-login" class="auth-tab active" data-mode="login">登录账号</button>
           <button type="button" id="tab-register" class="auth-tab" data-mode="register">首次注册</button>
         </div>
 
@@ -67,7 +50,7 @@
 
           <div id="register-profile-fields" class="register-profile-fields hidden">
             <div class="field-group">
-              <label for="nickname-input">我的昵称（进房后随时可改）</label>
+              <label for="nickname-input">我的昵称（随时可改）</label>
               <input id="nickname-input" type="text" placeholder="比如：老婆 / 老公" maxlength="16" />
             </div>
 
@@ -91,22 +74,219 @@
             </div>
           </div>
 
-          <div class="field-group">
-            <label for="room-input">专属房间暗号</label>
-            <input id="room-input" type="password" placeholder="输入你们约定的暗号（自动星号隐藏）" maxlength="32" required />
-            <span class="field-hint">换新手机用同一邮箱和密码登录，永久认出你的 ID（限 2 人）</span>
-          </div>
-
-          <button type="submit" id="auth-submit-btn" class="primary-btn">登录进入小窝</button>
+          <button type="submit" id="auth-submit-btn" class="primary-btn">登录小窝</button>
         </form>
-        </div>
       </div>
     </section>
 
-    <!-- 主聊天界面 -->
+    <!-- 2. 登录后主壳（底部双 Tab：小窝 / 我的） -->
+    <section id="home-view" class="home-view hidden">
+      <!-- Tab 1：小窝（输入暗号 + 模糊房间列表与未读数） -->
+      <div id="tab-pane-rooms" class="tab-pane">
+        <header class="home-header">
+          <h1>小窝</h1>
+          <button type="button" id="refresh-rooms-btn" class="icon-btn" aria-label="刷新未读" title="刷新未读消息">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="23 4 23 10 17 10"></polyline>
+              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+            </svg>
+          </button>
+        </header>
+
+        <div class="home-scroll">
+          <!-- 输入专属房间暗号卡片 -->
+          <div class="enter-room-card">
+            <div class="enter-room-title">进入专属加密房间</div>
+            <div class="enter-room-row">
+              <input id="home-room-input" class="compact-input" type="password" placeholder="输入专属房间暗号（限 2 人）" maxlength="32" />
+              <button type="button" id="home-enter-room-btn" class="chip-btn primary">进入</button>
+            </div>
+          </div>
+
+          <!-- 房间列表（一行一个，柔和模糊隐私呈现，显示未读几条） -->
+          <div class="rooms-section-title">我的加密小窝</div>
+          <div id="room-list" class="room-list"></div>
+        </div>
+      </div>
+
+      <!-- Tab 2：我的（账号、头像、隐私与系统设置） -->
+      <div id="tab-pane-mine" class="tab-pane hidden">
+        <header class="home-header">
+          <h1>我的</h1>
+        </header>
+
+        <div class="home-scroll">
+          <!-- 顶部个人资料卡 -->
+          <div class="settings-card">
+            <div class="mine-hero">
+              <div id="mine-avatar-preview" class="avatar-preview-lg">🌷</div>
+              <div class="mine-hero-info">
+                <div id="mine-nickname-display" class="mine-nickname">未设置昵称</div>
+                <div id="mine-email-display" class="mine-email">已登录邮箱账号</div>
+              </div>
+            </div>
+
+            <div class="profile-compact-fields" style="margin-top:4px;">
+              <input id="settings-nickname-input" class="compact-input" type="text" maxlength="16" placeholder="修改我的昵称" />
+              <div class="compact-actions">
+                <label class="chip-btn" for="settings-avatar-file">
+                  📷 换照片
+                  <input id="settings-avatar-file" type="file" accept="image/*" class="hidden" />
+                </label>
+                <button type="button" id="save-profile-btn" class="chip-btn primary">保存资料</button>
+              </div>
+            </div>
+
+            <div id="settings-avatar-picker" class="avatar-picker compact-picker">
+              <button type="button" class="avatar-option" data-avatar="🌷">🌷</button>
+              <button type="button" class="avatar-option" data-avatar="🧸">🧸</button>
+              <button type="button" class="avatar-option" data-avatar="🌙">🌙</button>
+              <button type="button" class="avatar-option" data-avatar="☀️">☀️</button>
+              <button type="button" class="avatar-option" data-avatar="🐱">🐱</button>
+              <button type="button" class="avatar-option" data-avatar="🐶">🐶</button>
+            </div>
+          </div>
+
+          <!-- 提醒与隐私保护 -->
+          <div class="settings-card">
+            <div class="settings-card-title">提醒与安全</div>
+
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-label">🔒 锁屏加密提醒</span>
+                <span class="settings-row-sub" id="push-status-pill">未开启</span>
+              </div>
+              <button type="button" id="enable-push-btn" class="chip-btn primary">开启</button>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-label">🐦 喜鹊新消息提示音</span>
+                <span class="settings-row-sub">打开聊天时响起</span>
+              </div>
+              <button type="button" id="toggle-sound-btn" class="chip-btn">已开启</button>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-label">🛡️ 自动防偷看退出</span>
+                <span class="settings-row-sub">切后台/锁屏或 2 分钟无操作退回列表</span>
+              </div>
+              <button type="button" id="toggle-autolock-btn" class="chip-btn primary">已开启</button>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-label">端到端加密</span>
+                <span class="settings-row-sub">文字、照片、语音本地 AES-256 加密</span>
+              </div>
+              <span id="sync-badge" class="sync-badge cloud">🔒 已开启</span>
+            </div>
+          </div>
+
+          <!-- 账号与系统 -->
+          <div class="settings-card">
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-label">分享纯网址</span>
+                <span class="settings-row-sub">不含任何房间暗号</span>
+              </div>
+              <button type="button" id="copy-invite-btn" class="chip-btn">复制网址</button>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-label">刷新到最新版</span>
+                <span class="settings-row-sub">当前版本 v41</span>
+              </div>
+              <button type="button" id="force-update-btn" class="chip-btn">检查更新</button>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-label">退出邮箱账号</span>
+                <span class="settings-row-sub">切换其他账号时使用</span>
+              </div>
+              <button type="button" id="logout-account-btn" class="chip-btn danger">退出登录</button>
+            </div>
+          </div>
+
+          <!-- 修改登录密码 -->
+          <details class="advanced-details">
+            <summary>🔑 修改我的登录密码</summary>
+            <div class="advanced-body">
+              <div class="field-group">
+                <label for="old-pwd-input">原登录密码</label>
+                <input id="old-pwd-input" class="compact-input" type="password" placeholder="输入当前密码" />
+              </div>
+              <div class="field-group">
+                <label for="new-pwd-input">新登录密码（6 位以上）</label>
+                <input id="new-pwd-input" class="compact-input" type="password" placeholder="输入新密码" minlength="6" maxlength="32" />
+              </div>
+              <div class="field-group">
+                <label for="confirm-new-pwd-input">确认新密码</label>
+                <input id="confirm-new-pwd-input" class="compact-input" type="password" placeholder="再输入一次新密码" minlength="6" maxlength="32" />
+              </div>
+              <div class="compact-actions" style="margin-top: 6px;">
+                <button type="button" id="change-pwd-btn" class="chip-btn primary">保存新密码</button>
+              </div>
+            </div>
+          </details>
+
+          <!-- 折叠的高级云端配置 -->
+          <details class="advanced-details">
+            <summary>高级：云端同步配置（已自动连接）</summary>
+            <div class="advanced-body">
+              <div class="field-group">
+                <label for="supabase-url-input">Supabase Project URL</label>
+                <input id="supabase-url-input" class="compact-input" type="url" placeholder="https://xxxx.supabase.co" />
+              </div>
+              <div class="field-group">
+                <label for="supabase-key-input">Supabase Anon Public Key</label>
+                <input id="supabase-key-input" class="compact-input" type="password" placeholder="eyJhbGciOi..." />
+              </div>
+              <div class="field-group">
+                <label for="vapid-key-input">锁屏推送公钥（VAPID Public Key）</label>
+                <input id="vapid-key-input" class="compact-input" type="text" placeholder="BEl62iUYgUivxIkv..." />
+              </div>
+              <div class="compact-actions" style="margin-top: 8px;">
+                <button type="button" id="save-cloud-btn" class="chip-btn primary">保存配置</button>
+                <button type="button" id="clear-cloud-btn" class="chip-btn">切回本地模式</button>
+              </div>
+            </div>
+          </details>
+        </div>
+      </div>
+
+      <!-- 底部导航栏：小窝 / 我的 -->
+      <nav class="bottom-tabbar" aria-label="主导航">
+        <button type="button" id="nav-rooms-btn" class="tabbar-btn active">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 10.5L12 3l9 7.5"></path>
+            <path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"></path>
+          </svg>
+          <span>小窝</span>
+          <span id="nav-unread-dot" class="nav-unread-dot hidden"></span>
+        </button>
+        <button type="button" id="nav-mine-btn" class="tabbar-btn">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+            <circle cx="12" cy="7" r="4"></circle>
+          </svg>
+          <span>我的</span>
+        </button>
+      </nav>
+    </section>
+
+    <!-- 3. 房间内聊天界面 -->
     <section id="chat-view" class="chat-view hidden">
       <header class="chat-header">
         <div class="header-left">
+          <button type="button" id="leave-room-btn" class="icon-btn" aria-label="返回小窝列表" title="返回小窝列表">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="15 18 9 12 15 6"></polyline>
+            </svg>
+          </button>
           <div class="header-info">
             <div class="header-title-row">
               <h2 id="header-room-name">小窝</h2>
@@ -115,17 +295,11 @@
           </div>
         </div>
         <div class="header-actions">
-          <button type="button" id="open-settings-btn" class="icon-btn" aria-label="设置" title="设置">
-            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="3"></circle>
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
-            </svg>
-          </button>
-          <button type="button" id="leave-room-btn" class="icon-btn" aria-label="临时退出" title="临时退出聊天框（保留聊天记录）">
+          <button type="button" id="open-room-settings-btn" class="icon-btn" aria-label="房间设置" title="房间设置">
             <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
-              <polyline points="16 17 21 12 16 7"></polyline>
-              <line x1="21" y1="12" x2="9" y2="12"></line>
+              <circle cx="12" cy="12" r="1.5"></circle>
+              <circle cx="19" cy="12" r="1.5"></circle>
+              <circle cx="5" cy="12" r="1.5"></circle>
             </svg>
           </button>
         </div>
@@ -143,13 +317,13 @@
       <!-- 消息列表 -->
       <main id="message-list" class="message-list" role="log" aria-live="polite"></main>
 
-      <!-- 引用回复预览条 -->
+      <!-- 引用/编辑预览条 -->
       <div id="reply-bar" class="reply-bar hidden">
         <div class="reply-bar-content">
           <span id="reply-bar-sender" class="reply-bar-sender">回复</span>
           <span id="reply-bar-text" class="reply-bar-text"></span>
         </div>
-        <button type="button" id="cancel-reply-btn" class="reply-cancel-btn" aria-label="取消引用">✕</button>
+        <button type="button" id="cancel-reply-btn" class="reply-cancel-btn" aria-label="取消">✕</button>
       </div>
 
       <!-- 底部输入区 -->
@@ -220,56 +394,18 @@
       </div>
     </section>
 
-    <!-- 设置与云端配置抽屉 -->
-    <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <!-- 房间专属设置抽屉（双人背景 + 清理缓存） -->
+    <div id="room-settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="room-settings-title">
       <div class="modal-sheet">
         <div class="modal-header">
-          <h3 id="settings-title">小窝设置</h3>
-          <button type="button" id="close-settings-btn" class="icon-btn" aria-label="关闭">✕</button>
+          <h3 id="room-settings-title">房间设置</h3>
+          <button type="button" id="close-room-settings-btn" class="icon-btn" aria-label="关闭">✕</button>
         </div>
-
         <div class="modal-body">
-          <!-- 个人资料卡片 -->
           <div class="settings-card">
-            <div class="settings-card-title">我的资料</div>
-            <div class="profile-compact-row">
-              <div id="settings-avatar-preview" class="avatar-preview-md">🌷</div>
-              <div class="profile-compact-fields">
-                <input id="settings-nickname-input" class="compact-input" type="text" maxlength="16" placeholder="输入新昵称" />
-                <div class="compact-actions">
-                  <label class="chip-btn" for="settings-avatar-file">
-                    📷 换照片
-                    <input id="settings-avatar-file" type="file" accept="image/*" class="hidden" />
-                  </label>
-                  <button type="button" id="save-profile-btn" class="chip-btn primary">保存</button>
-                </div>
-              </div>
-            </div>
-            <div id="settings-avatar-picker" class="avatar-picker compact-picker">
-              <button type="button" class="avatar-option" data-avatar="🌷">🌷</button>
-              <button type="button" class="avatar-option" data-avatar="🧸">🧸</button>
-              <button type="button" class="avatar-option" data-avatar="🌙">🌙</button>
-              <button type="button" class="avatar-option" data-avatar="☀️">☀️</button>
-              <button type="button" class="avatar-option" data-avatar="🐱">🐱</button>
-              <button type="button" class="avatar-option" data-avatar="🐶">🐶</button>
-            </div>
-          </div>
-
-          <!-- 提醒与房间卡片 -->
-          <div class="settings-card">
-            <div class="settings-card-title">提醒与房间</div>
-
             <div class="settings-row">
               <div class="settings-row-info">
-                <span class="settings-row-label">🔒 锁屏加密提醒</span>
-                <span class="settings-row-sub" id="push-status-pill">未开启</span>
-              </div>
-              <button type="button" id="enable-push-btn" class="chip-btn primary">开启</button>
-            </div>
-
-            <div class="settings-row">
-              <div class="settings-row-info">
-                <span class="settings-row-label">🖼️ 聊天背景</span>
+                <span class="settings-row-label">🖼️ 双方聊天背景</span>
                 <span class="settings-row-sub" id="wallpaper-status-sub">默认暖米色</span>
               </div>
               <div class="compact-actions">
@@ -283,108 +419,33 @@
 
             <div class="settings-row">
               <div class="settings-row-info">
-                <span class="settings-row-label">🐦 喜鹊新消息提示音</span>
-                <span class="settings-row-sub">打开小窝聊天时响起</span>
-              </div>
-              <button type="button" id="toggle-sound-btn" class="chip-btn">已开启</button>
-            </div>
-
-            <div class="settings-row">
-              <div class="settings-row-info">
-                <span class="settings-row-label">🛡️ 自动防偷看退出</span>
-                <span class="settings-row-sub">切后台/锁屏或 2 分钟无操作自动退出</span>
-              </div>
-              <button type="button" id="toggle-autolock-btn" class="chip-btn primary">已开启</button>
-            </div>
-
-            <div class="settings-row">
-              <div class="settings-row-info">
-                <span class="settings-row-label">私密房间</span>
-                <span class="settings-row-sub" id="current-session-info">已加密连接</span>
-              </div>
-              <button type="button" id="copy-invite-btn" class="chip-btn">复制网址</button>
-            </div>
-
-            <div class="settings-row">
-              <div class="settings-row-info">
-                <span class="settings-row-label">端到端加密</span>
-                <span class="settings-row-sub">文字、照片、语音本地加密后上传</span>
-              </div>
-              <span id="sync-badge" class="sync-badge cloud">🔒 已开启</span>
-            </div>
-          </div>
-
-          <!-- 快捷操作 -->
-          <div class="settings-card">
-            <div class="settings-row">
-              <div class="settings-row-info">
-                <span class="settings-row-label">临时退出小窝</span>
-                <span class="settings-row-sub">隐藏聊天框，保留全部记录</span>
-              </div>
-              <button type="button" id="switch-account-btn" class="chip-btn">退出</button>
-            </div>
-
-            <div class="settings-row">
-              <div class="settings-row-info">
-                <span class="settings-row-label">清理本地缓存</span>
+                <span class="settings-row-label">清理本机消息缓存</span>
                 <span class="settings-row-sub">仅清本机，云端记录仍在</span>
               </div>
               <button type="button" id="clear-local-msgs-btn" class="chip-btn danger">清空</button>
             </div>
+          </div>
+        </div>
+      </div>
+    </div>
 
-            <div class="settings-row">
-              <div class="settings-row-info">
-                <span class="settings-row-label">刷新到最新版</span>
-                <span class="settings-row-sub">当前版本 v40</span>
-              </div>
-              <button type="button" id="force-update-btn" class="chip-btn">检查更新</button>
+    <!-- 点击房间行解锁弹窗 -->
+    <div id="unlock-room-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="unlock-modal-title">
+      <div class="modal-sheet">
+        <div class="modal-header">
+          <h3 id="unlock-modal-title">验证房间暗号</h3>
+          <button type="button" id="close-unlock-modal-btn" class="icon-btn" aria-label="关闭">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="settings-card">
+            <div class="settings-card-title">输入该小窝的专属暗号后查看消息</div>
+            <div class="field-group">
+              <input id="unlock-modal-input" class="compact-input" type="password" placeholder="输入专属房间暗号" maxlength="32" />
+            </div>
+            <div class="compact-actions" style="margin-top:4px;">
+              <button type="button" id="confirm-unlock-room-btn" class="chip-btn primary">解锁进入</button>
             </div>
           </div>
-
-          <!-- 修改登录密码 -->
-          <details class="advanced-details">
-            <summary>🔑 修改我的登录密码</summary>
-            <div class="advanced-body">
-              <div class="field-group">
-                <label for="old-pwd-input">原登录密码</label>
-                <input id="old-pwd-input" class="compact-input" type="password" placeholder="输入当前密码" />
-              </div>
-              <div class="field-group">
-                <label for="new-pwd-input">新登录密码（6 位以上）</label>
-                <input id="new-pwd-input" class="compact-input" type="password" placeholder="输入新密码" minlength="6" maxlength="32" />
-              </div>
-              <div class="field-group">
-                <label for="confirm-new-pwd-input">确认新密码</label>
-                <input id="confirm-new-pwd-input" class="compact-input" type="password" placeholder="再输入一次新密码" minlength="6" maxlength="32" />
-              </div>
-              <div class="compact-actions" style="margin-top: 6px;">
-                <button type="button" id="change-pwd-btn" class="chip-btn primary">保存新密码</button>
-              </div>
-            </div>
-          </details>
-
-          <!-- 折叠的高级云端配置 -->
-          <details class="advanced-details">
-            <summary>高级：云端同步配置（已自动连接）</summary>
-            <div class="advanced-body">
-              <div class="field-group">
-                <label for="supabase-url-input">Supabase Project URL</label>
-                <input id="supabase-url-input" class="compact-input" type="url" placeholder="https://xxxx.supabase.co" />
-              </div>
-              <div class="field-group">
-                <label for="supabase-key-input">Supabase Anon Public Key</label>
-                <input id="supabase-key-input" class="compact-input" type="password" placeholder="eyJhbGciOi..." />
-              </div>
-              <div class="field-group">
-                <label for="vapid-key-input">锁屏推送公钥（VAPID Public Key）</label>
-                <input id="vapid-key-input" class="compact-input" type="text" placeholder="BEl62iUYgUivxIkv..." />
-              </div>
-              <div class="compact-actions" style="margin-top: 8px;">
-                <button type="button" id="save-cloud-btn" class="chip-btn primary">保存配置</button>
-                <button type="button" id="clear-cloud-btn" class="chip-btn">切回本地模式</button>
-              </div>
-            </div>
-          </details>
         </div>
       </div>
     </div>
@@ -397,7 +458,6 @@
           <button type="button" id="close-reset-btn" class="icon-btn" aria-label="关闭">✕</button>
         </div>
         <div class="modal-body">
-          <!-- 步骤 1：发送找回邮件 -->
           <div id="reset-step-send" class="settings-card">
             <div class="settings-card-title">通过注册邮箱验证身份</div>
             <div class="field-group">
@@ -412,7 +472,6 @@
             </div>
           </div>
 
-          <!-- 步骤 2：邮件验证通过后设置新密码 -->
           <div id="reset-step-newpwd" class="settings-card hidden">
             <div class="settings-card-title">邮箱验证已通过，请设置新密码</div>
             <div class="settings-row-sub" id="reset-verified-email"></div>

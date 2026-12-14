@@ -7,6 +7,7 @@ const DEFAULT_CLOUD_CONFIG = {
 const STORAGE_KEYS = {
   SESSION: 'whisper_chat_session_v1',
   ACCOUNT_AUTH: 'whisper_chat_account_auth_v1',
+  KNOWN_ROOMS: 'whisper_chat_known_rooms_v1',
   LAST_PROFILE: 'whisper_chat_last_profile_v1',
   ROOM_MEMBERSHIP: 'whisper_chat_room_membership_v1',
   CLOUD: 'whisper_chat_cloud_v1',
@@ -26,7 +27,12 @@ const BUILTIN_EMOJIS = [
 ];
 
 const state = {
-  session: null, // { senderId, nickname, avatar, roomId }
+  account: null, // { senderId, email, nickname, avatar } 已登录邮箱账号
+  session: null, // { senderId, email, nickname, avatar, roomId, cloudRoomId } 当前正在聊天的房间
+  activeHomeTab: 'rooms', // 'rooms' | 'mine'
+  knownRooms: [], // [{ cloudRoomId, titleIndex, unreadCount, lastMsgAt }]
+  pendingUnlockCloudRoomId: null,
+  homePollTimer: null,
   cloud: null,   // { url, key, vapidPublicKey }
   prefs: { soundEnabled: true, autoLeaveOnHide: true },
   isPickingFile: false,
@@ -59,14 +65,22 @@ const state = {
 
 const els = {
   authView: document.getElementById('auth-view'),
+  homeView: document.getElementById('home-view'),
   chatView: document.getElementById('chat-view'),
-  quickUnlockBox: document.getElementById('quick-unlock-box'),
-  fullAuthBox: document.getElementById('full-auth-box'),
-  unlockAvatarPreview: document.getElementById('unlock-avatar-preview'),
-  unlockWelcomeText: document.getElementById('unlock-welcome-text'),
-  unlockRoomInput: document.getElementById('unlock-room-input'),
-  quickUnlockBtn: document.getElementById('quick-unlock-btn'),
-  switchEmailAccountBtn: document.getElementById('switch-email-account-btn'),
+  tabPaneRooms: document.getElementById('tab-pane-rooms'),
+  tabPaneMine: document.getElementById('tab-pane-mine'),
+  navRoomsBtn: document.getElementById('nav-rooms-btn'),
+  navMineBtn: document.getElementById('nav-mine-btn'),
+  navUnreadDot: document.getElementById('nav-unread-dot'),
+  homeRoomInput: document.getElementById('home-room-input'),
+  homeEnterRoomBtn: document.getElementById('home-enter-room-btn'),
+  refreshRoomsBtn: document.getElementById('refresh-rooms-btn'),
+  roomList: document.getElementById('room-list'),
+  mineAvatarPreview: document.getElementById('mine-avatar-preview'),
+  mineNicknameDisplay: document.getElementById('mine-nickname-display'),
+  mineEmailDisplay: document.getElementById('mine-email-display'),
+  logoutAccountBtn: document.getElementById('logout-account-btn'),
+
   tabLogin: document.getElementById('tab-login'),
   tabRegister: document.getElementById('tab-register'),
   enterForm: document.getElementById('enter-form'),
@@ -76,19 +90,15 @@ const els = {
   confirmPasscodeInput: document.getElementById('confirm-passcode-input'),
   registerProfileFields: document.getElementById('register-profile-fields'),
   nicknameInput: document.getElementById('nickname-input'),
-  roomInput: document.getElementById('room-input'),
   authSubmitBtn: document.getElementById('auth-submit-btn'),
   avatarPicker: document.getElementById('avatar-picker'),
   authAvatarPreview: document.getElementById('auth-avatar-preview'),
   authAvatarFile: document.getElementById('auth-avatar-file'),
-  openCloudFromAuth: document.getElementById('open-cloud-from-auth'),
 
-  headerAvatar: document.getElementById('header-avatar'),
   headerRoomName: document.getElementById('header-room-name'),
   headerSubtitle: document.getElementById('header-subtitle'),
   syncBadge: document.getElementById('sync-badge'),
-  pushBellBtn: document.getElementById('push-bell-btn'),
-  openSettingsBtn: document.getElementById('open-settings-btn'),
+  openRoomSettingsBtn: document.getElementById('open-room-settings-btn'),
   leaveRoomBtn: document.getElementById('leave-room-btn'),
 
   messageList: document.getElementById('message-list'),
@@ -111,16 +121,18 @@ const els = {
   recordBtn: document.getElementById('record-btn'),
   recordBtnLabel: document.getElementById('record-btn-label'),
 
-  settingsModal: document.getElementById('settings-modal'),
-  closeSettingsBtn: document.getElementById('close-settings-btn'),
-  settingsAvatarPreview: document.getElementById('settings-avatar-preview'),
+  roomSettingsModal: document.getElementById('room-settings-modal'),
+  closeRoomSettingsBtn: document.getElementById('close-room-settings-btn'),
+  unlockRoomModal: document.getElementById('unlock-room-modal'),
+  closeUnlockModalBtn: document.getElementById('close-unlock-modal-btn'),
+  unlockModalInput: document.getElementById('unlock-modal-input'),
+  confirmUnlockRoomBtn: document.getElementById('confirm-unlock-room-btn'),
+
   settingsAvatarFile: document.getElementById('settings-avatar-file'),
   settingsAvatarPicker: document.getElementById('settings-avatar-picker'),
   settingsNicknameInput: document.getElementById('settings-nickname-input'),
   saveProfileBtn: document.getElementById('save-profile-btn'),
-  currentSessionInfo: document.getElementById('current-session-info'),
   copyInviteBtn: document.getElementById('copy-invite-btn'),
-  switchAccountBtn: document.getElementById('switch-account-btn'),
   pushStatusPill: document.getElementById('push-status-pill'),
   enablePushBtn: document.getElementById('enable-push-btn'),
   wallpaperFileInput: document.getElementById('wallpaper-file-input'),
@@ -154,7 +166,6 @@ const els = {
   actionReplyBtn: document.getElementById('action-reply-btn'),
   actionCopyBtn: document.getElementById('action-copy-btn'),
   actionEditBtn: document.getElementById('action-edit-btn'),
-  actionDeleteBtn: document.getElementById('action-delete-btn'),
   actionCancelBtn: document.getElementById('action-cancel-btn'),
 
   imageLightbox: document.getElementById('image-lightbox'),
@@ -2214,8 +2225,309 @@ async function fetchCloudWallpaper() {
   }
 }
 
-function enterChatView() {
+function saveRoomSenderId(cloudRoomId, senderId) {
+  if (!cloudRoomId || !senderId) return;
+  const map = loadJSON(STORAGE_KEYS.ROOM_MEMBERSHIP) || {};
+  map[cloudRoomId] = senderId;
+  saveJSON(STORAGE_KEYS.ROOM_MEMBERSHIP, map);
+}
+
+function loadKnownRooms() {
+  const list = loadJSON(STORAGE_KEYS.KNOWN_ROOMS);
+  return Array.isArray(list) ? list : [];
+}
+
+function saveKnownRooms(list) {
+  saveJSON(STORAGE_KEYS.KNOWN_ROOMS, list.slice(0, 20));
+}
+
+function rememberKnownRoom(cloudRoomId) {
+  if (!cloudRoomId) return;
+  let rooms = loadKnownRooms();
+  const idx = rooms.findIndex((r) => r.cloudRoomId === cloudRoomId);
+  if (idx === -1) {
+    rooms.unshift({
+      cloudRoomId,
+      titleIndex: rooms.length + 1,
+      unreadCount: 0,
+      lastMsgAt: new Date().toISOString(),
+    });
+  } else {
+    const [item] = rooms.splice(idx, 1);
+    rooms.unshift(item);
+  }
+  state.knownRooms = rooms;
+  saveKnownRooms(rooms);
+}
+
+function setHomeTab(tab) {
+  state.activeHomeTab = tab === 'mine' ? 'mine' : 'rooms';
+  const isMine = state.activeHomeTab === 'mine';
+  if (els.tabPaneRooms) els.tabPaneRooms.classList.toggle('hidden', isMine);
+  if (els.tabPaneMine) els.tabPaneMine.classList.toggle('hidden', !isMine);
+  if (els.navRoomsBtn) els.navRoomsBtn.classList.toggle('active', !isMine);
+  if (els.navMineBtn) els.navMineBtn.classList.toggle('active', isMine);
+  if (isMine) {
+    refreshMineTabUI();
+  } else {
+    refreshKnownRoomsUnread();
+  }
+}
+
+function refreshMineTabUI() {
+  const acc = state.account || getSavedAccountAuth();
+  if (acc) {
+    editingAvatar = acc.avatar || '🌷';
+    renderAvatarInto(els.mineAvatarPreview, editingAvatar);
+    syncAvatarPickerSelection(els.settingsAvatarPicker, editingAvatar);
+    if (els.mineNicknameDisplay) {
+      els.mineNicknameDisplay.textContent = acc.nickname || (acc.email ? acc.email.split('@')[0] : '我的小窝');
+    }
+    if (els.mineEmailDisplay) {
+      els.mineEmailDisplay.textContent = acc.email || '已验证邮箱账号';
+    }
+    if (els.settingsNicknameInput) {
+      els.settingsNicknameInput.value = acc.nickname || '';
+    }
+  }
+  if (els.supabaseUrlInput) els.supabaseUrlInput.value = (state.cloud && state.cloud.url) || '';
+  if (els.supabaseKeyInput) els.supabaseKeyInput.value = (state.cloud && state.cloud.key) || '';
+  if (els.vapidKeyInput) els.vapidKeyInput.value = (state.cloud && state.cloud.vapidPublicKey) || '';
+  if (els.syncBadge) {
+    els.syncBadge.textContent = isCloudEnabled() ? '🔒 AES-256 已开启' : '本地体验';
+    els.syncBadge.className = `sync-badge ${isCloudEnabled() ? 'cloud' : 'local'}`;
+  }
+  refreshPushStatusUI();
+}
+
+function renderRoomList() {
+  if (!els.roomList) return;
+  const rooms = state.knownRooms || [];
+  els.roomList.innerHTML = '';
+
+  let totalUnread = 0;
+  for (const r of rooms) totalUnread += Number(r.unreadCount || 0);
+  if (els.navUnreadDot) {
+    if (totalUnread > 0) {
+      els.navUnreadDot.textContent = totalUnread > 99 ? '99+' : String(totalUnread);
+      els.navUnreadDot.classList.remove('hidden');
+    } else {
+      els.navUnreadDot.classList.add('hidden');
+    }
+  }
+
+  if (!rooms.length) {
+    const empty = document.createElement('div');
+    empty.className = 'room-list-empty';
+    empty.innerHTML = '还没有进入过加密房间<br/>在上方输入你们约定的专属房间暗号即可进入 🏠';
+    els.roomList.appendChild(empty);
+    return;
+  }
+
+  rooms.forEach((room, idx) => {
+    const card = document.createElement('div');
+    card.className = 'room-row-card';
+    const unread = Number(room.unreadCount || 0);
+    const timeStr = room.lastMsgAt ? formatTime(room.lastMsgAt) : '';
+
+    card.innerHTML = `
+      <div class="room-row-icon">
+        <img src="./icon-512.png" alt="小窝" />
+      </div>
+      <div class="room-row-body">
+        <div class="room-row-title-blur">
+          <span class="room-row-label">私密小窝 ${rooms.length > 1 ? `#${idx + 1}` : ''}</span>
+          <span class="room-blur-mask">••••••••</span>
+        </div>
+        <div class="room-row-preview-blur">
+          <span class="room-blur-mask">端到端加密聊天内容已隐藏</span>
+        </div>
+      </div>
+      <div class="room-row-right">
+        <span class="room-unread-pill ${unread > 0 ? '' : 'zero'}">${unread > 0 ? `${unread} 条未读` : '暂无未读'}</span>
+        ${timeStr ? `<span class="room-time-sub">${timeStr}</span>` : ''}
+      </div>
+    `;
+
+    card.addEventListener('click', () => {
+      openUnlockRoomModal(room.cloudRoomId);
+    });
+    els.roomList.appendChild(card);
+  });
+}
+
+async function refreshKnownRoomsUnread() {
+  state.knownRooms = loadKnownRooms();
+  renderRoomList();
+  const acc = state.account || getSavedAccountAuth();
+  if (!isCloudEnabled() || !acc || !state.knownRooms.length) return;
+
+  const baseUrl = state.cloud.url.replace(/\/+$/, '');
+  const updated = await Promise.all(
+    state.knownRooms.map(async (room) => {
+      try {
+        // 1. 查我在此房间的最后阅读时间
+        const recParams = new URLSearchParams({
+          room_id: `eq.${room.cloudRoomId}`,
+          reader_id: `eq.${acc.senderId}`,
+          select: 'last_read_at',
+          limit: '1',
+        });
+        const recRes = await fetch(`${baseUrl}/rest/v1/read_receipts?${recParams.toString()}`, {
+          headers: getSupabaseHeaders(),
+        });
+        let myLastRead = '';
+        if (recRes.ok) {
+          const recRows = await recRes.json();
+          if (Array.isArray(recRows) && recRows[0]) myLastRead = recRows[0].last_read_at || '';
+        }
+
+        // 2. 查此房间对方发的消息，统计未读条数与最新消息时间
+        const msgParams = new URLSearchParams({
+          room_id: `eq.${room.cloudRoomId}`,
+          select: 'sender_id,created_at',
+          order: 'created_at.desc',
+          limit: '100',
+        });
+        const msgRes = await fetch(`${baseUrl}/rest/v1/messages?${msgParams.toString()}`, {
+          headers: getSupabaseHeaders(),
+        });
+        let unreadCount = 0;
+        let lastMsgAt = room.lastMsgAt || '';
+        if (msgRes.ok) {
+          const msgRows = await msgRes.json();
+          if (Array.isArray(msgRows) && msgRows.length > 0) {
+            lastMsgAt = msgRows[0].created_at;
+            const lastReadMs = myLastRead ? new Date(myLastRead).getTime() : 0;
+            unreadCount = msgRows.filter(
+              (m) => m.sender_id !== acc.senderId && new Date(m.created_at).getTime() > lastReadMs
+            ).length;
+          }
+        }
+        return { ...room, unreadCount, lastMsgAt };
+      } catch {
+        return room;
+      }
+    })
+  );
+
+  state.knownRooms = updated;
+  saveKnownRooms(updated);
+  renderRoomList();
+}
+
+function stopHomePoll() {
+  if (state.homePollTimer) {
+    clearInterval(state.homePollTimer);
+    state.homePollTimer = null;
+  }
+}
+
+function enterHomeView(tab = 'rooms') {
+  stopSyncLoops();
+  clearIdleLockTimer();
+  closeRoomSettingsModal();
+  closeUnlockRoomModal();
   els.authView.classList.add('hidden');
+  els.chatView.classList.add('hidden');
+  if (els.homeView) els.homeView.classList.remove('hidden');
+
+  setHomeTab(tab);
+  refreshMineTabUI();
+  refreshKnownRoomsUnread();
+
+  stopHomePoll();
+  state.homePollTimer = setInterval(() => {
+    if (!document.hidden && !state.session && state.account) {
+      refreshKnownRoomsUnread();
+    }
+  }, 5000);
+}
+
+function openRoomSettingsModal() {
+  if (els.roomSettingsModal) els.roomSettingsModal.classList.remove('hidden');
+}
+
+function closeRoomSettingsModal() {
+  if (els.roomSettingsModal) els.roomSettingsModal.classList.add('hidden');
+}
+
+function openUnlockRoomModal(cloudRoomId) {
+  state.pendingUnlockCloudRoomId = cloudRoomId;
+  if (els.unlockModalInput) els.unlockModalInput.value = '';
+  if (els.unlockRoomModal) els.unlockRoomModal.classList.remove('hidden');
+  setTimeout(() => {
+    if (els.unlockModalInput) els.unlockModalInput.focus();
+  }, 100);
+}
+
+function closeUnlockRoomModal() {
+  state.pendingUnlockCloudRoomId = null;
+  if (els.unlockRoomModal) els.unlockRoomModal.classList.add('hidden');
+}
+
+async function openRoomByPasscode(rawRoomId, expectedCloudRoomId = null) {
+  const acc = state.account || getSavedAccountAuth();
+  if (!acc) {
+    showToast('请先登录邮箱账号');
+    return false;
+  }
+  const roomId = (rawRoomId || '').trim();
+  if (!roomId) {
+    showToast('请输入房间暗号');
+    return false;
+  }
+  const cloudRoomId = await deriveCloudRoomId(roomId);
+  if (expectedCloudRoomId && cloudRoomId !== expectedCloudRoomId) {
+    showToast('房间暗号不对，请重新输入');
+    return false;
+  }
+
+  if (isCloudEnabled()) {
+    const joinCheck = await verifyAndJoinCloudRoom(cloudRoomId, acc.senderId);
+    if (!joinCheck.allowed) {
+      showToast('该小窝已满员（仅限 2 人进入）🔒', 3500);
+      return false;
+    }
+    try {
+      const prof = await callAccountRpc('get_account_profile', { p_member_id: acc.senderId });
+      if (prof && prof.ok) {
+        if (prof.avatar_url) acc.avatar = prof.avatar_url;
+        if (prof.nickname) {
+          const decNick = await decryptTextForRoom(prof.nickname, roomId);
+          if (decNick && !decNick.startsWith('[加密消息')) {
+            acc.nickname = decNick;
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  state.account = acc;
+  saveAccountAuth(acc);
+  rememberKnownRoom(cloudRoomId);
+  saveRoomSenderId(cloudRoomId, acc.senderId);
+
+  state.session = {
+    senderId: acc.senderId,
+    email: acc.email || '',
+    nickname: acc.nickname || (acc.email ? acc.email.split('@')[0] : '我'),
+    avatar: acc.avatar || '🌷',
+    roomId,
+    cloudRoomId,
+  };
+  saveJSON(STORAGE_KEYS.SESSION, state.session);
+  closeUnlockRoomModal();
+  enterChatView();
+  return true;
+}
+
+function enterChatView() {
+  stopHomePoll();
+  els.authView.classList.add('hidden');
+  if (els.homeView) els.homeView.classList.add('hidden');
   els.chatView.classList.remove('hidden');
   updateHeaderUI();
   state.messages = loadLocalMessages(state.session.roomId);
@@ -2225,7 +2537,7 @@ function enterChatView() {
   startSyncLoops();
   markRoomAsRead();
   resetIdleLockTimer();
-  // 如果已开启过锁屏推送，静默把订阅同步到最新哈希 room_id
+  // 如果已开启过锁屏推送，静默把订阅同步到当前哈希 room_id
   if (isCloudEnabled() && 'serviceWorker' in navigator && 'PushManager' in window) {
     navigator.serviceWorker.ready
       .then((reg) => reg.pushManager.getSubscription())
@@ -2236,7 +2548,7 @@ function enterChatView() {
   }
 }
 
-// 临时退出聊天框：隐藏聊天界面、清除自动登录态，但完整保留本地与云端聊天记录
+// 临时退出聊天框 / 切后台自动锁回「小窝」模糊列表页（保留邮箱登录态，隐藏聊天内容）
 function leaveChatTemporarily({ silent = false } = {}) {
   clearIdleLockTimer();
   reportMyPresence(false, { keepalive: true });
@@ -2247,56 +2559,55 @@ function leaveChatTemporarily({ silent = false } = {}) {
     state.playingMsgId = null;
   }
   stopSyncLoops();
-  closeSettingsModal();
+  closeRoomSettingsModal();
   toggleEmojiPanel(false);
   setReplyTarget(null);
+  setEditingTarget(null);
 
   if (state.session) {
-    saveAccountAuth(state.session);
-    saveJSON(STORAGE_KEYS.LAST_PROFILE, {
+    state.account = {
+      senderId: state.session.senderId,
       email: state.session.email || '',
       nickname: state.session.nickname,
       avatar: state.session.avatar,
-      roomId: state.session.roomId,
-    });
-    if (els.emailInput && state.session.email) els.emailInput.value = state.session.email;
-    els.nicknameInput.value = state.session.nickname;
-    if (els.passcodeInput) els.passcodeInput.value = '';
-    if (els.confirmPasscodeInput) els.confirmPasscodeInput.value = '';
-    els.roomInput.value = '';
-    els.roomInput.placeholder = '输入房间暗号即可回到聊天记录';
+    };
+    saveAccountAuth(state.account);
+    if (state.session.cloudRoomId) {
+      rememberKnownRoom(state.session.cloudRoomId);
+    }
   }
-  setAuthMode('login');
 
   state.session = null;
   state.messages = [];
   localStorage.removeItem(STORAGE_KEYS.SESSION);
-  if (els.currentSessionInfo) els.currentSessionInfo.textContent = '未进入房间';
 
+  if (state.account || getSavedAccountAuth()) {
+    enterHomeView('rooms');
+    if (!silent) {
+      showToast('已返回小窝列表，点击房间输暗号即可回来');
+    }
+  } else {
+    els.chatView.classList.add('hidden');
+    if (els.homeView) els.homeView.classList.add('hidden');
+    els.authView.classList.remove('hidden');
+    setAuthMode('login');
+  }
+}
+
+function logoutEmailAccount() {
+  clearIdleLockTimer();
+  stopSyncLoops();
+  stopHomePoll();
+  state.session = null;
+  state.account = null;
+  state.messages = [];
+  localStorage.removeItem(STORAGE_KEYS.SESSION);
+  localStorage.removeItem(STORAGE_KEYS.ACCOUNT_AUTH);
+  if (els.homeView) els.homeView.classList.add('hidden');
   els.chatView.classList.add('hidden');
   els.authView.classList.remove('hidden');
-  showQuickUnlockViewIfLoggedIn();
-  if (!silent) {
-    showToast('已临时退出，输入暗号随时可回来');
-  }
-}
-
-function openSettingsModal() {
-  if (state.session) {
-    editingAvatar = state.session.avatar || '🌷';
-    renderAvatarInto(els.settingsAvatarPreview, editingAvatar);
-    syncAvatarPickerSelection(els.settingsAvatarPicker, editingAvatar);
-    els.settingsNicknameInput.value = state.session.nickname || '';
-  }
-  els.supabaseUrlInput.value = (state.cloud && state.cloud.url) || '';
-  els.supabaseKeyInput.value = (state.cloud && state.cloud.key) || '';
-  els.vapidKeyInput.value = (state.cloud && state.cloud.vapidPublicKey) || '';
-  refreshPushStatusUI();
-  els.settingsModal.classList.remove('hidden');
-}
-
-function closeSettingsModal() {
-  els.settingsModal.classList.add('hidden');
+  setAuthMode('login');
+  showToast('已退出登录');
 }
 
 function bindEvents() {
@@ -2324,15 +2635,12 @@ function bindEvents() {
     }
   });
 
-  // 聊天页点击左上角头像也可直接打开设置修改
-  if (els.headerAvatar) els.headerAvatar.addEventListener('click', openSettingsModal);
-
-  // 设置抽屉内修改头像和昵称
+  // 「我的」页面修改头像和昵称
   els.settingsAvatarPicker.addEventListener('click', (e) => {
     const btn = e.target.closest('.avatar-option');
     if (!btn) return;
     editingAvatar = btn.dataset.avatar;
-    renderAvatarInto(els.settingsAvatarPreview, editingAvatar);
+    renderAvatarInto(els.mineAvatarPreview, editingAvatar);
     syncAvatarPickerSelection(els.settingsAvatarPicker, editingAvatar);
   });
 
@@ -2343,136 +2651,108 @@ function bindEvents() {
     try {
       showToast('正在裁剪照片头像...');
       editingAvatar = await processAvatarUpload(file);
-      renderAvatarInto(els.settingsAvatarPreview, editingAvatar);
+      renderAvatarInto(els.mineAvatarPreview, editingAvatar);
       syncAvatarPickerSelection(els.settingsAvatarPicker, editingAvatar);
-      showToast('照片已选好，点击保存生效');
+      showToast('照片已选好，点击保存资料生效');
     } catch (err) {
       showToast(err.message || '头像上传失败');
     }
   });
 
   els.saveProfileBtn.addEventListener('click', async () => {
-    if (!state.session) {
-      selectedAvatar = editingAvatar;
-      renderAvatarInto(els.authAvatarPreview, selectedAvatar);
-      syncAvatarPickerSelection(els.avatarPicker, selectedAvatar);
-      closeSettingsModal();
-      showToast('头像已更新');
-      return;
-    }
-    const newNickname = els.settingsNicknameInput.value.trim() || state.session.nickname;
-    state.session.avatar = editingAvatar;
-    state.session.nickname = newNickname;
+    const acc = state.account || getSavedAccountAuth();
+    if (!acc) return;
+    const newNickname = els.settingsNicknameInput.value.trim() || acc.nickname || '我';
+    acc.avatar = editingAvatar;
+    acc.nickname = newNickname;
     selectedAvatar = editingAvatar;
-    if (state.session.cloudRoomId) {
-      saveRoomSenderId(state.session.cloudRoomId, state.session.senderId);
+    state.account = acc;
+    saveAccountAuth(acc);
+
+    if (state.session) {
+      state.session.avatar = editingAvatar;
+      state.session.nickname = newNickname;
+      saveJSON(STORAGE_KEYS.SESSION, state.session);
     }
-    saveAccountAuth(state.session);
-    saveJSON(STORAGE_KEYS.SESSION, state.session);
-    saveJSON(STORAGE_KEYS.LAST_PROFILE, {
-      email: state.session.email || '',
-      nickname: state.session.nickname,
-      avatar: state.session.avatar,
-      roomId: state.session.roomId,
-    });
+
     if (isCloudEnabled()) {
       try {
-        const encNick = await encryptTextForRoom(state.session.nickname, state.session.roomId);
         await callAccountRpc('update_account_profile', {
-          p_member_id: state.session.senderId,
-          p_nickname: encNick,
-          p_avatar_url: state.session.avatar,
+          p_member_id: acc.senderId,
+          p_nickname: newNickname,
+          p_avatar_url: acc.avatar,
         });
       } catch {
         // ignore
       }
     }
-    updateHeaderUI();
-    renderMessages({ scrollToBottom: false });
-    closeSettingsModal();
-    showToast('头像和昵称已永久同步到云端 ✓');
+    refreshMineTabUI();
+    showToast('头像和昵称已永久保存到云端 ✓');
   });
 
-function getSavedRoomSenderId(cloudRoomId) {
-  const map = loadJSON(STORAGE_KEYS.ROOM_MEMBERSHIP) || {};
-  return map[cloudRoomId] || '';
-}
+  // 底部双 Tab 切换（小窝 / 我的）
+  if (els.navRoomsBtn) els.navRoomsBtn.addEventListener('click', () => setHomeTab('rooms'));
+  if (els.navMineBtn) els.navMineBtn.addEventListener('click', () => setHomeTab('mine'));
+  if (els.refreshRoomsBtn) {
+    els.refreshRoomsBtn.addEventListener('click', () => {
+      refreshKnownRoomsUnread();
+      showToast('已刷新未读消息');
+    });
+  }
+  if (els.logoutAccountBtn) els.logoutAccountBtn.addEventListener('click', logoutEmailAccount);
 
-function saveRoomSenderId(cloudRoomId, senderId) {
-  if (!cloudRoomId || !senderId) return;
-  const map = loadJSON(STORAGE_KEYS.ROOM_MEMBERSHIP) || {};
-  map[cloudRoomId] = senderId;
-  saveJSON(STORAGE_KEYS.ROOM_MEMBERSHIP, map);
-}
-
-  // 本机已登录账号：只需输入房间暗号一键解锁进入
-  const handleQuickUnlock = async () => {
-    const acc = getSavedAccountAuth();
-    if (!acc) {
-      showQuickUnlockViewIfLoggedIn();
+  // 「小窝」顶部输入暗号进入房间
+  const handleHomeEnterRoom = async () => {
+    const raw = els.homeRoomInput ? els.homeRoomInput.value.trim() : '';
+    if (!raw) {
+      showToast('请输入专属房间暗号');
       return;
     }
-    const roomId = els.unlockRoomInput ? els.unlockRoomInput.value.trim() : '';
-    if (!roomId) {
-      showToast('请输入房间暗号');
-      return;
+    if (els.homeEnterRoomBtn) els.homeEnterRoomBtn.disabled = true;
+    try {
+      const ok = await openRoomByPasscode(raw);
+      if (ok && els.homeRoomInput) els.homeRoomInput.value = '';
+    } finally {
+      if (els.homeEnterRoomBtn) els.homeEnterRoomBtn.disabled = false;
     }
-    const cloudRoomId = await deriveCloudRoomId(roomId);
-    if (isCloudEnabled()) {
-      try {
-        if (els.quickUnlockBtn) els.quickUnlockBtn.disabled = true;
-        const joinCheck = await verifyAndJoinCloudRoom(cloudRoomId, acc.senderId);
-        if (!joinCheck.allowed) {
-          showToast('该小窝已满员（仅限 2 人进入）🔒', 3500);
-          return;
-        }
-        try {
-          const prof = await callAccountRpc('get_account_profile', { p_member_id: acc.senderId });
-          if (prof && prof.ok) {
-            if (prof.avatar_url) acc.avatar = prof.avatar_url;
-            if (prof.nickname) {
-              const decNick = await decryptTextForRoom(prof.nickname, roomId);
-              if (decNick && !decNick.startsWith('[加密消息')) {
-                acc.nickname = decNick;
-              }
-            }
-          }
-        } catch {
-          // ignore
-        }
-      } finally {
-        if (els.quickUnlockBtn) els.quickUnlockBtn.disabled = false;
-      }
-    }
-
-    saveAccountAuth(acc);
-    saveRoomSenderId(cloudRoomId, acc.senderId);
-    state.session = {
-      senderId: acc.senderId,
-      email: acc.email,
-      nickname: acc.nickname || acc.email.split('@')[0] || '我',
-      avatar: acc.avatar || '🌷',
-      roomId,
-      cloudRoomId,
-    };
-    saveJSON(STORAGE_KEYS.SESSION, state.session);
-    enterChatView();
   };
-
-  if (els.quickUnlockBtn) els.quickUnlockBtn.addEventListener('click', handleQuickUnlock);
-  if (els.unlockRoomInput) {
-    els.unlockRoomInput.addEventListener('keydown', (e) => {
+  if (els.homeEnterRoomBtn) els.homeEnterRoomBtn.addEventListener('click', handleHomeEnterRoom);
+  if (els.homeRoomInput) {
+    els.homeRoomInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
-        handleQuickUnlock();
+        handleHomeEnterRoom();
       }
     });
   }
-  if (els.switchEmailAccountBtn) {
-    els.switchEmailAccountBtn.addEventListener('click', () => {
-      localStorage.removeItem(STORAGE_KEYS.ACCOUNT_AUTH);
-      showQuickUnlockViewIfLoggedIn();
-      setAuthMode('login');
+
+  // 点击模糊房间行后的暗号验证弹窗
+  if (els.closeUnlockModalBtn) els.closeUnlockModalBtn.addEventListener('click', closeUnlockRoomModal);
+  if (els.unlockRoomModal) {
+    els.unlockRoomModal.addEventListener('click', (e) => {
+      if (e.target === els.unlockRoomModal) closeUnlockRoomModal();
+    });
+  }
+  const handleConfirmUnlockRoom = async () => {
+    const raw = els.unlockModalInput ? els.unlockModalInput.value.trim() : '';
+    if (!raw) {
+      showToast('请输入房间暗号');
+      return;
+    }
+    if (els.confirmUnlockRoomBtn) els.confirmUnlockRoomBtn.disabled = true;
+    try {
+      await openRoomByPasscode(raw, state.pendingUnlockCloudRoomId);
+    } finally {
+      if (els.confirmUnlockRoomBtn) els.confirmUnlockRoomBtn.disabled = false;
+    }
+  };
+  if (els.confirmUnlockRoomBtn) els.confirmUnlockRoomBtn.addEventListener('click', handleConfirmUnlockRoom);
+  if (els.unlockModalInput) {
+    els.unlockModalInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        handleConfirmUnlockRoom();
+      }
     });
   }
 
@@ -2480,16 +2760,14 @@ function saveRoomSenderId(cloudRoomId, senderId) {
   if (els.tabLogin) els.tabLogin.addEventListener('click', () => setAuthMode('login'));
   if (els.tabRegister) els.tabRegister.addEventListener('click', () => setAuthMode('register'));
 
-  // 进入房间（邮箱账号登录 / 首次注册）
+  // 邮箱账号登录 / 首次注册（成功后直接进入底部双 Tab 主界面）
   els.enterForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     const email = els.emailInput ? els.emailInput.value.trim().toLowerCase() : '';
     const passcode = els.passcodeInput ? els.passcodeInput.value.trim() : '';
     const confirmPasscode = els.confirmPasscodeInput ? els.confirmPasscodeInput.value.trim() : '';
-    const roomId = els.roomInput.value.trim();
-    const lastProfile = loadJSON(STORAGE_KEYS.LAST_PROFILE);
     const inputNickname = els.nicknameInput.value.trim();
-    const nickname = inputNickname || (lastProfile && lastProfile.nickname) || email.split('@')[0] || '我';
+    const nickname = inputNickname || email.split('@')[0] || '我';
 
     if (!email || !email.includes('@')) {
       showToast('请输入正确的邮箱地址');
@@ -2497,10 +2775,6 @@ function saveRoomSenderId(cloudRoomId, senderId) {
     }
     if (passcode.length < 6) {
       showToast('登录密码请至少输入 6 位');
-      return;
-    }
-    if (!roomId) {
-      showToast('请填写房间暗号');
       return;
     }
     if (authMode === 'register') {
@@ -2514,8 +2788,9 @@ function saveRoomSenderId(cloudRoomId, senderId) {
       }
     }
 
-    const cloudRoomId = await deriveCloudRoomId(roomId);
     let senderId = '';
+    let finalNickname = nickname;
+    let finalAvatar = selectedAvatar;
 
     if (isCloudEnabled()) {
       try {
@@ -2527,7 +2802,7 @@ function saveRoomSenderId(cloudRoomId, senderId) {
         const result = await callAccountRpc(rpcName, {
           p_email_hash: emailHash,
           p_password_hash: passwordHash,
-          p_room_id: cloudRoomId,
+          p_room_id: `__acct_${emailHash.slice(0, 16)}`,
         });
         if (!result || !result.ok) {
           showToast((result && result.message) || '登录失败，请检查邮箱和密码', 3200);
@@ -2536,22 +2811,18 @@ function saveRoomSenderId(cloudRoomId, senderId) {
         senderId = result.member_id;
 
         if (authMode === 'register') {
-          const encNick = await encryptTextForRoom(nickname, roomId);
           callAccountRpc('update_account_profile', {
             p_member_id: senderId,
-            p_nickname: encNick,
-            p_avatar_url: selectedAvatar,
+            p_nickname: finalNickname,
+            p_avatar_url: finalAvatar,
           }).catch(() => {});
         } else {
           try {
             const prof = await callAccountRpc('get_account_profile', { p_member_id: senderId });
             if (prof && prof.ok) {
-              if (prof.avatar_url) selectedAvatar = prof.avatar_url;
-              if (prof.nickname) {
-                const decNick = await decryptTextForRoom(prof.nickname, roomId);
-                if (decNick && !decNick.startsWith('[加密消息')) {
-                  state.restoredNickname = decNick;
-                }
+              if (prof.avatar_url) finalAvatar = prof.avatar_url;
+              if (prof.nickname && !prof.nickname.startsWith(E2EE_PREFIX)) {
+                finalNickname = prof.nickname;
               }
             }
           } catch {
@@ -2566,30 +2837,19 @@ function saveRoomSenderId(cloudRoomId, senderId) {
         if (els.authSubmitBtn) els.authSubmitBtn.disabled = false;
       }
     } else {
-      senderId = await derivePermanentMemberId(roomId, `${email}:${passcode}`);
+      senderId = await derivePermanentMemberId('local', `${email}:${passcode}`);
     }
 
-    const finalNickname = state.restoredNickname || nickname;
-    state.restoredNickname = '';
-    saveRoomSenderId(cloudRoomId, senderId);
-
-    state.session = {
+    state.account = {
       senderId,
       email,
       nickname: finalNickname,
-      avatar: selectedAvatar,
-      roomId,
-      cloudRoomId,
+      avatar: finalAvatar,
     };
-    saveAccountAuth(state.session);
-    saveJSON(STORAGE_KEYS.SESSION, state.session);
-    saveJSON(STORAGE_KEYS.LAST_PROFILE, {
-      email,
-      nickname: finalNickname,
-      avatar: selectedAvatar,
-      roomId,
-    });
-    enterChatView();
+    saveAccountAuth(state.account);
+    if (els.passcodeInput) els.passcodeInput.value = '';
+    if (els.confirmPasscodeInput) els.confirmPasscodeInput.value = '';
+    enterHomeView('rooms');
   });
 
   // 忘记密码找回弹窗
@@ -2882,65 +3142,69 @@ function saveRoomSenderId(cloudRoomId, senderId) {
       if (state.session) resetIdleLockTimer();
     }, { passive: true });
   });
-  els.openSettingsBtn.addEventListener('click', openSettingsModal);
-  els.leaveRoomBtn.addEventListener('click', leaveChatTemporarily);
-  if (els.openCloudFromAuth) els.openCloudFromAuth.addEventListener('click', openSettingsModal);
-  els.closeSettingsBtn.addEventListener('click', closeSettingsModal);
-  els.settingsModal.addEventListener('click', (e) => {
-    if (e.target === els.settingsModal) closeSettingsModal();
-  });
+  if (els.openRoomSettingsBtn) els.openRoomSettingsBtn.addEventListener('click', openRoomSettingsModal);
+  if (els.closeRoomSettingsBtn) els.closeRoomSettingsBtn.addEventListener('click', closeRoomSettingsModal);
+  if (els.roomSettingsModal) {
+    els.roomSettingsModal.addEventListener('click', (e) => {
+      if (e.target === els.roomSettingsModal) closeRoomSettingsModal();
+    });
+  }
+  if (els.leaveRoomBtn) els.leaveRoomBtn.addEventListener('click', () => leaveChatTemporarily());
 
-  els.copyInviteBtn.addEventListener('click', async () => {
-    const cleanUrl = `${window.location.origin}${window.location.pathname}`;
-    try {
-      await navigator.clipboard.writeText(cleanUrl);
-      showToast('已复制纯网址（不含房间暗号）');
-    } catch {
-      showToast('复制失败，请手动复制浏览器地址');
-    }
-  });
+  if (els.copyInviteBtn) {
+    els.copyInviteBtn.addEventListener('click', async () => {
+      const cleanUrl = `${window.location.origin}${window.location.pathname}`;
+      try {
+        await navigator.clipboard.writeText(cleanUrl);
+        showToast('已复制纯网址（不含房间暗号）');
+      } catch {
+        showToast('复制失败，请手动复制浏览器地址');
+      }
+    });
+  }
 
-  els.switchAccountBtn.addEventListener('click', leaveChatTemporarily);
+  if (els.saveCloudBtn) {
+    els.saveCloudBtn.addEventListener('click', () => {
+      const url = els.supabaseUrlInput.value.trim();
+      const key = els.supabaseKeyInput.value.trim();
+      const vapidPublicKey = els.vapidKeyInput.value.trim();
+      if (!url || !key) {
+        showToast('请填全 Supabase URL 和 Anon Key');
+        return;
+      }
+      state.cloud = { url, key, vapidPublicKey };
+      localStorage.removeItem(STORAGE_KEYS.CLOUD_DISABLED);
+      saveJSON(STORAGE_KEYS.CLOUD, state.cloud);
+      refreshMineTabUI();
+      showToast('已连接云端实时同步');
+    });
+  }
 
-  els.saveCloudBtn.addEventListener('click', () => {
-    const url = els.supabaseUrlInput.value.trim();
-    const key = els.supabaseKeyInput.value.trim();
-    const vapidPublicKey = els.vapidKeyInput.value.trim();
-    if (!url || !key) {
-      showToast('请填全 Supabase URL 和 Anon Key');
-      return;
-    }
-    state.cloud = { url, key, vapidPublicKey };
-    localStorage.removeItem(STORAGE_KEYS.CLOUD_DISABLED);
-    saveJSON(STORAGE_KEYS.CLOUD, state.cloud);
-    updateHeaderUI();
-    startSyncLoops();
-    closeSettingsModal();
-    showToast('已连接云端实时同步');
-  });
+  if (els.clearCloudBtn) {
+    els.clearCloudBtn.addEventListener('click', () => {
+      state.cloud = null;
+      localStorage.removeItem(STORAGE_KEYS.CLOUD);
+      localStorage.setItem(STORAGE_KEYS.CLOUD_DISABLED, '1');
+      refreshMineTabUI();
+      showToast('已切回本地体验模式');
+    });
+  }
 
-  els.clearCloudBtn.addEventListener('click', () => {
-    state.cloud = null;
-    localStorage.removeItem(STORAGE_KEYS.CLOUD);
-    localStorage.setItem(STORAGE_KEYS.CLOUD_DISABLED, '1');
-    updateHeaderUI();
-    startSyncLoops();
-    closeSettingsModal();
-    showToast('已切回本地体验模式');
-  });
-
-  els.clearLocalMsgsBtn.addEventListener('click', () => {
-    if (!state.session) return;
-    localStorage.removeItem(getLocalMessagesKey(state.session.roomId));
-    state.messages = [];
-    renderMessages();
-    closeSettingsModal();
-    showToast('本地缓存已清空');
-  });
+  if (els.clearLocalMsgsBtn) {
+    els.clearLocalMsgsBtn.addEventListener('click', () => {
+      if (!state.session) return;
+      localStorage.removeItem(getLocalMessagesKey(state.session.roomId));
+      state.messages = [];
+      renderMessages();
+      closeRoomSettingsModal();
+      showToast('本地缓存已清空');
+    });
+  }
 
   if (els.changePwdBtn) {
     els.changePwdBtn.addEventListener('click', async () => {
-      if (!state.session || !state.session.email) {
+      const acc = state.account || getSavedAccountAuth();
+      if (!acc || !acc.email) {
         showToast('请先用邮箱登录后再修改密码');
         return;
       }
@@ -2957,10 +3221,10 @@ function saveRoomSenderId(cloudRoomId, senderId) {
       }
       try {
         showToast('正在修改密码...');
-        const oldHash = await hashPasswordForEmail(state.session.email, oldPwd);
-        const newHash = await hashPasswordForEmail(state.session.email, newPwd);
+        const oldHash = await hashPasswordForEmail(acc.email, oldPwd);
+        const newHash = await hashPasswordForEmail(acc.email, newPwd);
         const result = await callAccountRpc('change_email_password', {
-          p_member_id: state.session.senderId,
+          p_member_id: acc.senderId,
           p_old_password_hash: oldHash,
           p_new_password_hash: newHash,
         });
@@ -3054,9 +3318,8 @@ function init() {
   if (savedPrefs) state.prefs = { ...state.prefs, ...savedPrefs };
   state.stickers = loadJSON(STORAGE_KEYS.STICKERS) || [];
   const savedSession = loadJSON(STORAGE_KEYS.SESSION);
-  const lastProfile = loadJSON(STORAGE_KEYS.LAST_PROFILE);
-  const urlParams = new URLSearchParams(window.location.search);
-  const inviteRoom = urlParams.get('room');
+  const savedAccount = getSavedAccountAuth();
+  state.knownRooms = loadKnownRooms();
 
   renderEmojiGrid();
   renderStickerGrid();
@@ -3064,30 +3327,22 @@ function init() {
   bindEvents();
   refreshPushStatusUI();
 
-  if (inviteRoom) {
-    els.roomInput.value = inviteRoom;
-  }
-
-  if (savedSession && (!inviteRoom || savedSession.roomId === inviteRoom)) {
+  if (savedSession) {
     state.session = savedSession;
-    saveAccountAuth(savedSession);
-    selectedAvatar = savedSession.avatar || '🌷';
-    renderAvatarInto(els.authAvatarPreview, selectedAvatar);
-    syncAvatarPickerSelection(els.avatarPicker, selectedAvatar);
+    state.account = {
+      senderId: savedSession.senderId,
+      email: savedSession.email || (savedAccount && savedAccount.email) || '',
+      nickname: savedSession.nickname,
+      avatar: savedSession.avatar || '🌷',
+    };
+    saveAccountAuth(state.account);
+    if (savedSession.cloudRoomId) rememberKnownRoom(savedSession.cloudRoomId);
     enterChatView();
+  } else if (savedAccount) {
+    state.account = savedAccount;
+    enterHomeView('rooms');
   } else {
-    const profile = savedSession || lastProfile;
-    if (profile) {
-      if (els.emailInput && profile.email) els.emailInput.value = profile.email;
-      els.nicknameInput.value = profile.nickname || '';
-      selectedAvatar = profile.avatar || '🌷';
-      renderAvatarInto(els.authAvatarPreview, selectedAvatar);
-      syncAvatarPickerSelection(els.avatarPicker, selectedAvatar);
-      setAuthMode(profile.email ? 'login' : 'register');
-    } else {
-      setAuthMode('register');
-    }
-    showQuickUnlockViewIfLoggedIn();
+    setAuthMode('login');
   }
 
   // 注册 Service Worker（支持离线外壳缓存和 PWA 安装）
