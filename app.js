@@ -1160,7 +1160,9 @@ function updateHeaderUI() {
       els.syncBadge.className = 'sync-badge local';
     }
   }
-  els.currentSessionInfo.textContent = `${state.session.nickname} · 暗号已隐藏`;
+  if (els.currentSessionInfo) {
+    els.currentSessionInfo.textContent = `${state.session.nickname} · 暗号已隐藏`;
+  }
 }
 
 function mergeMessages(incomingList) {
