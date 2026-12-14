@@ -2164,25 +2164,58 @@ function resetIdleLockTimer() {
   }, IDLE_LOCK_MS);
 }
 
-async function applyChatWallpaper(mediaRef) {
+function getRoomWallpaperCacheKey(cloudRoomId) {
+  return `${STORAGE_KEYS.WALLPAPER}_${cloudRoomId || 'default'}`;
+}
+
+async function applyChatWallpaper(mediaRef, { cloudRoomId = '' } = {}) {
   if (!els.messageList) return;
+  const activeCloudId = cloudRoomId || (state.session && state.session.cloudRoomId) || '';
   state.currentWallpaperRef = mediaRef || '';
   if (!mediaRef) {
     els.messageList.style.backgroundImage = '';
     els.messageList.classList.remove('has-wallpaper');
     if (els.wallpaperStatusSub) els.wallpaperStatusSub.textContent = '默认暖米色';
+    if (activeCloudId) localStorage.removeItem(getRoomWallpaperCacheKey(activeCloudId));
     return;
   }
   try {
     const roomId = state.session ? state.session.roomId : '';
-    const displayUrl = mediaRef.startsWith(E2EE_MEDIA_PREFIX) && roomId
-      ? await resolveMediaUrl(mediaRef, roomId)
-      : mediaRef;
+    let displayUrl = mediaRef;
+    if (mediaRef.startsWith(E2EE_MEDIA_PREFIX) && roomId) {
+      displayUrl = await resolveMediaUrl(mediaRef, roomId);
+      // 顺手把解密后的背景图转存一份本机 DataURL，下次进房间 0ms 秒开
+      if (activeCloudId) {
+        fetch(displayUrl)
+          .then((r) => r.blob())
+          .then((b) => blobToDataURL(b))
+          .then((dUrl) => {
+            saveJSON(getRoomWallpaperCacheKey(activeCloudId), { ref: mediaRef, dataUrl: dUrl });
+          })
+          .catch(() => {});
+      }
+    }
     els.messageList.style.backgroundImage = `linear-gradient(rgba(250, 246, 241, 0.42), rgba(250, 246, 241, 0.42)), url("${displayUrl}")`;
     els.messageList.classList.add('has-wallpaper');
     if (els.wallpaperStatusSub) els.wallpaperStatusSub.textContent = '双方已同步自定义背景';
   } catch {
     // 解密失败保持默认背景
+  }
+}
+
+function applyCachedRoomWallpaperInstant(cloudRoomId) {
+  if (!els.messageList || !cloudRoomId) return;
+  const cached = loadJSON(getRoomWallpaperCacheKey(cloudRoomId));
+  if (cached && cached.dataUrl) {
+    state.currentWallpaperRef = cached.ref || '';
+    els.messageList.style.backgroundImage = `linear-gradient(rgba(250, 246, 241, 0.42), rgba(250, 246, 241, 0.42)), url("${cached.dataUrl}")`;
+    els.messageList.classList.add('has-wallpaper');
+    if (els.wallpaperStatusSub) els.wallpaperStatusSub.textContent = '双方已同步自定义背景';
+  } else {
+    state.currentWallpaperRef = '';
+    els.messageList.style.backgroundImage = '';
+    els.messageList.classList.remove('has-wallpaper');
+    if (els.wallpaperStatusSub) els.wallpaperStatusSub.textContent = '默认暖米色';
   }
 }
 
@@ -2597,6 +2630,7 @@ function enterChatView() {
   if (els.homeView) els.homeView.classList.add('hidden');
   els.chatView.classList.remove('hidden');
   updateHeaderUI();
+  applyCachedRoomWallpaperInstant(state.session.cloudRoomId);
   state.messages = loadLocalMessages(state.session.roomId);
   state.readReceipts = loadLocalReceipts(state.session.roomId);
   state.lastMarkedReadAt = null;

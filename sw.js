@@ -1,4 +1,5 @@
-const CACHE_NAME = 'whisper-chat-v44';
+const CACHE_NAME = 'whisper-chat-v45';
+const MEDIA_CACHE_NAME = 'whisper-chat-media-v1';
 const ASSETS = [
   './',
   './index.html',
@@ -21,7 +22,9 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
       Promise.all(
-        keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))
+        keys
+          .filter((key) => key !== CACHE_NAME && key !== MEDIA_CACHE_NAME)
+          .map((key) => caches.delete(key))
       )
     )
   );
@@ -33,6 +36,25 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
+
+  // 云端头像与不可变 .enc 加密媒体文件：本机缓存优先（0ms 秒开）
+  if (url.pathname.includes('/storage/v1/object/public/chat-media/')) {
+    event.respondWith(
+      caches.open(MEDIA_CACHE_NAME).then((cache) =>
+        cache.match(request).then((cached) => {
+          if (cached) return cached;
+          return fetch(request).then((response) => {
+            if (response && response.ok) {
+              cache.put(request, response.clone());
+            }
+            return response;
+          });
+        })
+      )
+    );
+    return;
+  }
+
   if (url.origin !== self.location.origin) return;
 
   event.respondWith(
