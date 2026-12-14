@@ -1641,8 +1641,8 @@ async function fetchCloudMessages({ full = false } = {}) {
   const cloudRoomId = await getActiveCloudRoomId();
   const params = new URLSearchParams({
     room_id: `eq.${cloudRoomId}`,
-    order: 'created_at.asc',
-    limit: '150',
+    order: 'created_at.desc',
+    limit: '200',
   });
 
   try {
@@ -1650,8 +1650,10 @@ async function fetchCloudMessages({ full = false } = {}) {
       headers: getSupabaseHeaders(),
     });
     if (!res.ok) return;
-    const rows = await res.json();
-    if (Array.isArray(rows)) {
+    const rawRows = await res.json();
+    if (Array.isArray(rawRows)) {
+      // 倒序拉取最新 200 条，再反转为时间正序渲染，确保聊超 150 条后新消息永远可见
+      const rows = rawRows.slice().reverse();
       const decryptedRows = await Promise.all(
         rows.map((row) => decryptMessageObject(row, state.session.roomId))
       );
