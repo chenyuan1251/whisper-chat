@@ -846,14 +846,14 @@ async function callAccountRpc(fnName, body) {
 
 function getSavedAccountAuth() {
   const acc = loadJSON(STORAGE_KEYS.ACCOUNT_AUTH);
-  return acc && acc.senderId && acc.email ? acc : null;
+  return acc && acc.senderId ? acc : null;
 }
 
 function saveAccountAuth(acc) {
-  if (!acc || !acc.senderId || !acc.email) return;
+  if (!acc || !acc.senderId) return;
   saveJSON(STORAGE_KEYS.ACCOUNT_AUTH, {
     senderId: acc.senderId,
-    email: acc.email,
+    email: acc.email || '',
     nickname: acc.nickname || '',
     avatar: acc.avatar || '🌷',
   });
