@@ -3459,6 +3459,24 @@ function init() {
     setAuthMode('login');
   }
 
+  // 锁钉 iOS 软键盘可视视口，防止输入文字时顶部标题和上方消息向上飘移
+  if (window.visualViewport) {
+    const syncVisualViewport = () => {
+      const vv = window.visualViewport;
+      document.documentElement.style.setProperty('--vv-height', `${Math.round(vv.height)}px`);
+      document.documentElement.style.setProperty('--vv-top', `${Math.round(vv.offsetTop)}px`);
+      if (window.scrollY !== 0) window.scrollTo(0, 0);
+      if (state.session && els.messageList && document.activeElement === els.messageInput) {
+        requestAnimationFrame(() => {
+          els.messageList.scrollTop = els.messageList.scrollHeight;
+        });
+      }
+    };
+    window.visualViewport.addEventListener('resize', syncVisualViewport);
+    window.visualViewport.addEventListener('scroll', syncVisualViewport);
+    syncVisualViewport();
+  }
+
   // 注册 Service Worker（支持离线外壳缓存和 PWA 安装）
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
