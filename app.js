@@ -2327,6 +2327,21 @@ function renderRoomList() {
   }
 
   rooms.forEach((room, idx) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'room-swipe-wrap';
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'room-swipe-delete';
+    delBtn.textContent = '删除';
+    delBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.knownRooms = state.knownRooms.filter((r) => r.cloudRoomId !== room.cloudRoomId);
+      saveKnownRooms(state.knownRooms);
+      renderRoomList();
+      showToast('已从列表移除（云端记录仍安全保留）');
+    });
+
     const card = document.createElement('div');
     card.className = 'room-row-card';
     const unread = Number(room.unreadCount || 0);
@@ -2351,10 +2366,53 @@ function renderRoomList() {
       </div>
     `;
 
+    // 右滑露出左侧「删除」按钮，左滑或点击复位
+    let startX = 0;
+    let startY = 0;
+    let swiping = false;
+    let suppressClick = false;
+
+    card.addEventListener('touchstart', (e) => {
+      const t = e.touches[0];
+      startX = t.clientX;
+      startY = t.clientY;
+      swiping = false;
+      suppressClick = false;
+    }, { passive: true });
+
+    card.addEventListener('touchmove', (e) => {
+      const t = e.touches[0];
+      const dx = t.clientX - startX;
+      const dy = t.clientY - startY;
+      if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 16) {
+        swiping = true;
+        suppressClick = true;
+        if (dx > 28) {
+          els.roomList.querySelectorAll('.room-row-card.swiped').forEach((el) => {
+            if (el !== card) el.classList.remove('swiped');
+          });
+          card.classList.add('swiped');
+        } else if (dx < -20) {
+          card.classList.remove('swiped');
+        }
+      }
+    }, { passive: true });
+
     card.addEventListener('click', () => {
+      if (suppressClick) {
+        suppressClick = false;
+        return;
+      }
+      if (card.classList.contains('swiped')) {
+        card.classList.remove('swiped');
+        return;
+      }
       openUnlockRoomModal(room.cloudRoomId);
     });
-    els.roomList.appendChild(card);
+
+    wrap.appendChild(delBtn);
+    wrap.appendChild(card);
+    els.roomList.appendChild(wrap);
   });
 }
 

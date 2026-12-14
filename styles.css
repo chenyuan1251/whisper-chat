@@ -1322,23 +1322,51 @@ html, body {
   border: 1px dashed var(--border);
 }
 
-/* 一个房间一行：柔和模糊隐私卡片 + 未读消息数 */
+/* 一个房间一行：支持右滑露出左侧删除按钮 */
+.room-swipe-wrap {
+  position: relative;
+  border-radius: 18px;
+  overflow: hidden;
+  background: #DF5A42;
+}
+
+.room-swipe-delete {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 76px;
+  border: none;
+  background: #DF5A42;
+  color: #FFFFFF;
+  font-size: 14px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
 .room-row-card {
   position: relative;
   display: flex;
   align-items: center;
   gap: 12px;
   padding: 13px 14px;
-  background: rgba(255, 253, 249, 0.88);
+  background: #FFFDF9;
   border-radius: 18px;
   border: 1px solid var(--border);
   box-shadow: var(--shadow-bubble);
   cursor: pointer;
-  transition: transform 0.12s, background 0.15s;
+  touch-action: pan-y;
+  transition: transform 0.2s ease, background 0.15s;
+}
+
+.room-row-card.swiped {
+  transform: translateX(76px);
 }
 
 .room-row-card:active {
-  transform: scale(0.985);
   background: #FFFFFF;
 }
 
