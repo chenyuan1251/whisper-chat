@@ -6,6 +6,7 @@ const DEFAULT_CLOUD_CONFIG = {
 
 const STORAGE_KEYS = {
   SESSION: 'whisper_chat_session_v1',
+  ACCOUNT_AUTH: 'whisper_chat_account_auth_v1',
   LAST_PROFILE: 'whisper_chat_last_profile_v1',
   ROOM_MEMBERSHIP: 'whisper_chat_room_membership_v1',
   CLOUD: 'whisper_chat_cloud_v1',
@@ -59,6 +60,13 @@ const state = {
 const els = {
   authView: document.getElementById('auth-view'),
   chatView: document.getElementById('chat-view'),
+  quickUnlockBox: document.getElementById('quick-unlock-box'),
+  fullAuthBox: document.getElementById('full-auth-box'),
+  unlockAvatarPreview: document.getElementById('unlock-avatar-preview'),
+  unlockWelcomeText: document.getElementById('unlock-welcome-text'),
+  unlockRoomInput: document.getElementById('unlock-room-input'),
+  quickUnlockBtn: document.getElementById('quick-unlock-btn'),
+  switchEmailAccountBtn: document.getElementById('switch-email-account-btn'),
   tabLogin: document.getElementById('tab-login'),
   tabRegister: document.getElementById('tab-register'),
   enterForm: document.getElementById('enter-form'),
@@ -834,6 +842,38 @@ async function callAccountRpc(fnName, body) {
     throw new Error(`账号服务请求失败(${res.status})`);
   }
   return res.json();
+}
+
+function getSavedAccountAuth() {
+  const acc = loadJSON(STORAGE_KEYS.ACCOUNT_AUTH);
+  return acc && acc.senderId && acc.email ? acc : null;
+}
+
+function saveAccountAuth(acc) {
+  if (!acc || !acc.senderId || !acc.email) return;
+  saveJSON(STORAGE_KEYS.ACCOUNT_AUTH, {
+    senderId: acc.senderId,
+    email: acc.email,
+    nickname: acc.nickname || '',
+    avatar: acc.avatar || '🌷',
+  });
+}
+
+function showQuickUnlockViewIfLoggedIn() {
+  const acc = getSavedAccountAuth();
+  if (acc && els.quickUnlockBox && els.fullAuthBox) {
+    renderAvatarInto(els.unlockAvatarPreview, acc.avatar || '🌷');
+    if (els.unlockWelcomeText) {
+      els.unlockWelcomeText.textContent = `欢迎回来，${acc.nickname || acc.email.split('@')[0]}`;
+    }
+    if (els.unlockRoomInput) els.unlockRoomInput.value = '';
+    els.quickUnlockBox.classList.remove('hidden');
+    els.fullAuthBox.classList.add('hidden');
+    return true;
+  }
+  if (els.quickUnlockBox) els.quickUnlockBox.classList.add('hidden');
+  if (els.fullAuthBox) els.fullAuthBox.classList.remove('hidden');
+  return false;
 }
 
 function setAuthMode(mode) {
@@ -2212,6 +2252,7 @@ function leaveChatTemporarily({ silent = false } = {}) {
   setReplyTarget(null);
 
   if (state.session) {
+    saveAccountAuth(state.session);
     saveJSON(STORAGE_KEYS.LAST_PROFILE, {
       email: state.session.email || '',
       nickname: state.session.nickname,
@@ -2234,8 +2275,9 @@ function leaveChatTemporarily({ silent = false } = {}) {
 
   els.chatView.classList.add('hidden');
   els.authView.classList.remove('hidden');
+  showQuickUnlockViewIfLoggedIn();
   if (!silent) {
-    showToast('已临时退出，输入密码和暗号随时可回来');
+    showToast('已临时退出，输入暗号随时可回来');
   }
 }
 
@@ -2325,6 +2367,7 @@ function bindEvents() {
     if (state.session.cloudRoomId) {
       saveRoomSenderId(state.session.cloudRoomId, state.session.senderId);
     }
+    saveAccountAuth(state.session);
     saveJSON(STORAGE_KEYS.SESSION, state.session);
     saveJSON(STORAGE_KEYS.LAST_PROFILE, {
       email: state.session.email || '',
@@ -2361,6 +2404,77 @@ function saveRoomSenderId(cloudRoomId, senderId) {
   map[cloudRoomId] = senderId;
   saveJSON(STORAGE_KEYS.ROOM_MEMBERSHIP, map);
 }
+
+  // 本机已登录账号：只需输入房间暗号一键解锁进入
+  const handleQuickUnlock = async () => {
+    const acc = getSavedAccountAuth();
+    if (!acc) {
+      showQuickUnlockViewIfLoggedIn();
+      return;
+    }
+    const roomId = els.unlockRoomInput ? els.unlockRoomInput.value.trim() : '';
+    if (!roomId) {
+      showToast('请输入房间暗号');
+      return;
+    }
+    const cloudRoomId = await deriveCloudRoomId(roomId);
+    if (isCloudEnabled()) {
+      try {
+        if (els.quickUnlockBtn) els.quickUnlockBtn.disabled = true;
+        const joinCheck = await verifyAndJoinCloudRoom(cloudRoomId, acc.senderId);
+        if (!joinCheck.allowed) {
+          showToast('该小窝已满员（仅限 2 人进入）🔒', 3500);
+          return;
+        }
+        try {
+          const prof = await callAccountRpc('get_account_profile', { p_member_id: acc.senderId });
+          if (prof && prof.ok) {
+            if (prof.avatar_url) acc.avatar = prof.avatar_url;
+            if (prof.nickname) {
+              const decNick = await decryptTextForRoom(prof.nickname, roomId);
+              if (decNick && !decNick.startsWith('[加密消息')) {
+                acc.nickname = decNick;
+              }
+            }
+          }
+        } catch {
+          // ignore
+        }
+      } finally {
+        if (els.quickUnlockBtn) els.quickUnlockBtn.disabled = false;
+      }
+    }
+
+    saveAccountAuth(acc);
+    saveRoomSenderId(cloudRoomId, acc.senderId);
+    state.session = {
+      senderId: acc.senderId,
+      email: acc.email,
+      nickname: acc.nickname || acc.email.split('@')[0] || '我',
+      avatar: acc.avatar || '🌷',
+      roomId,
+      cloudRoomId,
+    };
+    saveJSON(STORAGE_KEYS.SESSION, state.session);
+    enterChatView();
+  };
+
+  if (els.quickUnlockBtn) els.quickUnlockBtn.addEventListener('click', handleQuickUnlock);
+  if (els.unlockRoomInput) {
+    els.unlockRoomInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        handleQuickUnlock();
+      }
+    });
+  }
+  if (els.switchEmailAccountBtn) {
+    els.switchEmailAccountBtn.addEventListener('click', () => {
+      localStorage.removeItem(STORAGE_KEYS.ACCOUNT_AUTH);
+      showQuickUnlockViewIfLoggedIn();
+      setAuthMode('login');
+    });
+  }
 
   // 登录 / 首次注册切换
   if (els.tabLogin) els.tabLogin.addEventListener('click', () => setAuthMode('login'));
@@ -2467,6 +2581,7 @@ function saveRoomSenderId(cloudRoomId, senderId) {
       roomId,
       cloudRoomId,
     };
+    saveAccountAuth(state.session);
     saveJSON(STORAGE_KEYS.SESSION, state.session);
     saveJSON(STORAGE_KEYS.LAST_PROFILE, {
       email,
@@ -2955,6 +3070,7 @@ function init() {
 
   if (savedSession && (!inviteRoom || savedSession.roomId === inviteRoom)) {
     state.session = savedSession;
+    saveAccountAuth(savedSession);
     selectedAvatar = savedSession.avatar || '🌷';
     renderAvatarInto(els.authAvatarPreview, selectedAvatar);
     syncAvatarPickerSelection(els.avatarPicker, selectedAvatar);
@@ -2971,6 +3087,7 @@ function init() {
     } else {
       setAuthMode('register');
     }
+    showQuickUnlockViewIfLoggedIn();
   }
 
   // 注册 Service Worker（支持离线外壳缓存和 PWA 安装）
