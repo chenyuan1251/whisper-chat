@@ -31,6 +31,7 @@ const state = {
   session: null, // { senderId, email, nickname, avatar, roomId, cloudRoomId } 当前正在聊天的房间
   activeHomeTab: 'rooms', // 'rooms' | 'mine'
   knownRooms: [], // [{ cloudRoomId, titleIndex, unreadCount, lastMsgAt }]
+  unlockedRoomCodes: {}, // 仅存当前内存 { [cloudRoomId]: rawRoomId }，熄屏/切后台立即清空
   pendingUnlockCloudRoomId: null,
   homePollTimer: null,
   cloud: null,   // { url, key, vapidPublicKey }
@@ -2158,7 +2159,7 @@ function resetIdleLockTimer() {
   if (!state.session || state.prefs.autoLeaveOnHide === false) return;
   state.idleLockTimer = setTimeout(() => {
     if (state.session && !state.isPickingFile && state.prefs.autoLeaveOnHide !== false) {
-      leaveChatTemporarily({ silent: true });
+      leaveChatTemporarily({ silent: true, lockPasscode: true });
     }
   }, IDLE_LOCK_MS);
 }
@@ -2407,7 +2408,12 @@ function renderRoomList() {
         card.classList.remove('swiped');
         return;
       }
-      openUnlockRoomModal(room.cloudRoomId);
+      const cachedCode = state.unlockedRoomCodes && state.unlockedRoomCodes[room.cloudRoomId];
+      if (cachedCode) {
+        openRoomByPasscode(cachedCode, room.cloudRoomId);
+      } else {
+        openUnlockRoomModal(room.cloudRoomId);
+      }
     });
 
     wrap.appendChild(delBtn);
@@ -2569,6 +2575,7 @@ async function openRoomByPasscode(rawRoomId, expectedCloudRoomId = null) {
   saveAccountAuth(acc);
   rememberKnownRoom(cloudRoomId);
   saveRoomSenderId(cloudRoomId, acc.senderId);
+  state.unlockedRoomCodes[cloudRoomId] = roomId;
 
   state.session = {
     senderId: acc.senderId,
@@ -2608,8 +2615,10 @@ function enterChatView() {
   }
 }
 
-// 临时退出聊天框 / 切后台自动锁回「小窝」模糊列表页（保留邮箱登录态，隐藏聊天内容）
-function leaveChatTemporarily({ silent = false } = {}) {
+// 离开聊天框返回「小窝」列表：
+// lockPasscode=false（手动点返回）：保留当前内存解锁态，再点进来无需重输暗号
+// lockPasscode=true（熄屏/切后台/2分钟无操作）：销毁内存暗号，再次进入必须重输暗号
+function leaveChatTemporarily({ silent = false, lockPasscode = false } = {}) {
   clearIdleLockTimer();
   reportMyPresence(false, { keepalive: true });
   if (state.isRecording) stopRecording();
@@ -2634,7 +2643,14 @@ function leaveChatTemporarily({ silent = false } = {}) {
     saveAccountAuth(state.account);
     if (state.session.cloudRoomId) {
       rememberKnownRoom(state.session.cloudRoomId);
+      if (!lockPasscode && state.session.roomId) {
+        state.unlockedRoomCodes[state.session.cloudRoomId] = state.session.roomId;
+      }
     }
+  }
+
+  if (lockPasscode) {
+    state.unlockedRoomCodes = {};
   }
 
   state.session = null;
@@ -2644,7 +2660,7 @@ function leaveChatTemporarily({ silent = false } = {}) {
   if (state.account || getSavedAccountAuth()) {
     enterHomeView('rooms');
     if (!silent) {
-      showToast('已返回小窝列表，点击房间输暗号即可回来');
+      showToast(lockPasscode ? '已锁定，再次进入需输入房间暗号' : '已返回小窝列表');
     }
   } else {
     els.chatView.classList.add('hidden');
@@ -3329,18 +3345,20 @@ function bindEvents() {
     els.lightboxImg.src = '';
   });
 
-  // 切回前台时立即上报在线并同步；切后台/锁屏时上报离开并按设置自动退出小窝
+  // 切回前台时立即上报在线并同步；切后台/锁屏时清空内存暗号并锁回模糊列表
   document.addEventListener('visibilitychange', () => {
-    if (!state.session) return;
     if (document.hidden) {
       if (state.isPickingFile) return;
+      state.unlockedRoomCodes = {};
+      if (!state.session) return;
       if (state.prefs.autoLeaveOnHide !== false) {
-        leaveChatTemporarily({ silent: true });
+        leaveChatTemporarily({ silent: true, lockPasscode: true });
       } else {
         reportMyPresence(false, { keepalive: true });
       }
     } else {
       state.isPickingFile = false;
+      if (!state.session) return;
       reportMyPresence(true);
       markRoomAsRead();
       if (isCloudEnabled()) {
@@ -3350,9 +3368,11 @@ function bindEvents() {
   });
 
   window.addEventListener('pagehide', () => {
-    if (!state.session || state.isPickingFile) return;
+    if (state.isPickingFile) return;
+    state.unlockedRoomCodes = {};
+    if (!state.session) return;
     if (state.prefs.autoLeaveOnHide !== false) {
-      leaveChatTemporarily({ silent: true });
+      leaveChatTemporarily({ silent: true, lockPasscode: true });
     } else {
       reportMyPresence(false, { keepalive: true });
     }
