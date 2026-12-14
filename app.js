@@ -2378,6 +2378,7 @@ function renderRoomList() {
 
     const card = document.createElement('div');
     card.className = 'room-row-card';
+    card.dataset.cloudRoomId = room.cloudRoomId;
     const unread = Number(room.unreadCount || 0);
     const timeStr = room.lastMsgAt ? formatTime(room.lastMsgAt) : '';
 
@@ -2455,9 +2456,17 @@ function renderRoomList() {
   });
 }
 
-async function refreshKnownRoomsUnread() {
-  state.knownRooms = loadKnownRooms();
-  renderRoomList();
+async function refreshKnownRoomsUnread({ forceRender = false } = {}) {
+  const prevList = state.knownRooms || [];
+  const stored = loadKnownRooms();
+  const prevIds = prevList.map((r) => r.cloudRoomId).join(',');
+  const storedIds = stored.map((r) => r.cloudRoomId).join(',');
+
+  if (forceRender || prevIds !== storedIds || !els.roomList.children.length) {
+    state.knownRooms = stored;
+    renderRoomList();
+  }
+
   const acc = state.account || getSavedAccountAuth();
   if (!isCloudEnabled() || !acc || !state.knownRooms.length) return;
 
@@ -2465,7 +2474,6 @@ async function refreshKnownRoomsUnread() {
   const updated = await Promise.all(
     state.knownRooms.map(async (room) => {
       try {
-        // 1. 查我在此房间的最后阅读时间
         const recParams = new URLSearchParams({
           room_id: `eq.${room.cloudRoomId}`,
           reader_id: `eq.${acc.senderId}`,
@@ -2481,7 +2489,6 @@ async function refreshKnownRoomsUnread() {
           if (Array.isArray(recRows) && recRows[0]) myLastRead = recRows[0].last_read_at || '';
         }
 
-        // 2. 查此房间对方发的消息，统计未读条数与最新消息时间
         const msgParams = new URLSearchParams({
           room_id: `eq.${room.cloudRoomId}`,
           select: 'sender_id,created_at',
@@ -2510,9 +2517,45 @@ async function refreshKnownRoomsUnread() {
     })
   );
 
+  // 仅在未读数或时间有变化时原地更新文字节点，绝不重建 <img> 防止头像闪烁
+  let changed = updated.length !== state.knownRooms.length;
+  for (let i = 0; i < updated.length; i += 1) {
+    const oldItem = state.knownRooms[i];
+    if (!oldItem || oldItem.unreadCount !== updated[i].unreadCount || oldItem.lastMsgAt !== updated[i].lastMsgAt) {
+      changed = true;
+      break;
+    }
+  }
+
   state.knownRooms = updated;
+  if (!changed) return;
+
   saveKnownRooms(updated);
-  renderRoomList();
+  let totalUnread = 0;
+  for (const room of updated) {
+    const unread = Number(room.unreadCount || 0);
+    totalUnread += unread;
+    const card = els.roomList.querySelector(`[data-cloud-room-id="${CSS.escape(room.cloudRoomId)}"]`);
+    if (card) {
+      const pill = card.querySelector('.room-unread-pill');
+      if (pill) {
+        pill.textContent = unread > 0 ? `${unread} 条未读` : '暂无未读';
+        pill.classList.toggle('zero', unread <= 0);
+      }
+      const timeEl = card.querySelector('.room-time-sub');
+      if (timeEl && room.lastMsgAt) {
+        timeEl.textContent = formatTime(room.lastMsgAt);
+      }
+    }
+  }
+  if (els.navUnreadDot) {
+    if (totalUnread > 0) {
+      els.navUnreadDot.textContent = totalUnread > 99 ? '99+' : String(totalUnread);
+      els.navUnreadDot.classList.remove('hidden');
+    } else {
+      els.navUnreadDot.classList.add('hidden');
+    }
+  }
 }
 
 function stopHomePoll() {
