@@ -61,6 +61,10 @@ const state = {
   playingMsgId: null,
   pollTimer: null,
   lastCloudSyncAt: null,
+  isFetchingMessages: false,
+  fetchSeq: 0,
+  syncConsecutiveErrors: 0,
+  pendingOutgoingIds: new Set(),
   channel: null,
 };
 
@@ -180,8 +184,40 @@ let authMode = 'login'; // 'login' | 'register'
 let pendingResetAuth = null; // { accessToken, email }
 let toastTimer = null;
 
+function getAllowedCloudHost() {
+  const raw = (state.cloud && state.cloud.url) || DEFAULT_CLOUD_CONFIG.url || '';
+  try {
+    return new URL(raw).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+function isAllowedMediaUrl(urlStr, { allowBlob = true, allowDataImage = true, allowDataAudio = false } = {}) {
+  if (typeof urlStr !== 'string') return false;
+  const trimmed = urlStr.trim();
+  if (!trimmed || /[\r\n"'()<>\\]/.test(trimmed)) return false;
+
+  // 允许当前站点的相对静态资源路径（如 ./icon-512.png）
+  if (/^\.\/[a-zA-Z0-9._/-]+$/.test(trimmed)) return true;
+
+  if (allowBlob && /^blob:/i.test(trimmed)) return true;
+  if (allowDataImage && /^data:image\/(png|jpeg|jpg|gif|webp);base64,[a-zA-Z0-9+/=]+$/i.test(trimmed)) return true;
+  if (allowDataAudio && /^data:audio\/[a-z0-9.+-]+(?:;[a-z0-9=._-]+)*;base64,[a-zA-Z0-9+/=]+$/i.test(trimmed)) return true;
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return false;
+    const allowedHost = getAllowedCloudHost();
+    if (!allowedHost || parsed.hostname.toLowerCase() !== allowedHost) return false;
+    return parsed.pathname.startsWith('/storage/v1/object/public/chat-media/');
+  } catch {
+    return false;
+  }
+}
+
 function isImageAvatar(val) {
-  return typeof val === 'string' && /^(https?:\/\/|data:image\/|\.\/)/i.test(val);
+  return isAllowedMediaUrl(val, { allowBlob: false, allowDataImage: true, allowDataAudio: false });
 }
 
 function renderAvatarInto(el, avatarVal) {
@@ -191,9 +227,11 @@ function renderAvatarInto(el, avatarVal) {
     el.innerHTML = '';
     const img = document.createElement('img');
     img.className = 'avatar-img';
-    img.src = val;
+    img.src = val.trim();
     img.alt = '头像';
     el.appendChild(img);
+  } else if (typeof val === 'string' && /^(https?:\/\/|data:|blob:|javascript:)/i.test(val.trim())) {
+    el.textContent = '🌷';
   } else {
     el.textContent = val;
   }
@@ -699,29 +737,54 @@ async function savePushSubscriptionToSupabase(subscription) {
   const baseUrl = state.cloud.url.replace(/\/+$/, '');
   const cloudRoomId = await getActiveCloudRoomId();
   const json = subscription.toJSON();
-  const payload = {
-    endpoint: json.endpoint,
-    room_id: cloudRoomId,
-    sender_id: state.session.senderId,
-    nickname: 'member',
-    p256dh: json.keys && json.keys.p256dh ? json.keys.p256dh : '',
-    auth: json.keys && json.keys.auth ? json.keys.auth : '',
-    updated_at: new Date().toISOString(),
-  };
+  const p256dh = json.keys && json.keys.p256dh ? json.keys.p256dh : '';
+  const auth = json.keys && json.keys.auth ? json.keys.auth : '';
 
-  const res = await fetch(`${baseUrl}/rest/v1/push_subscriptions?on_conflict=endpoint`, {
+  // 优先走 SECURITY DEFINER RPC（配合收紧 push_subscriptions 匿名读写权限）
+  const rpcRes = await fetch(`${baseUrl}/rest/v1/rpc/upsert_push_subscription`, {
     method: 'POST',
-    headers: getSupabaseHeaders({
-      'Content-Type': 'application/json',
-      Prefer: 'resolution=merge-duplicates,return=minimal',
+    headers: getSupabaseHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      p_endpoint: json.endpoint,
+      p_room_id: cloudRoomId,
+      p_sender_id: state.session.senderId,
+      p_p256dh: p256dh,
+      p_auth: auth,
     }),
-    body: JSON.stringify(payload),
   });
 
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`保存推送订阅失败(${res.status}): ${errText}`);
+  if (rpcRes.ok) {
+    return;
   }
+
+  // 若云端尚未执行加固 SQL（RPC 不存在返回 404），平滑回退旧接口保证不断档
+  if (rpcRes.status === 404) {
+    const payload = {
+      endpoint: json.endpoint,
+      room_id: cloudRoomId,
+      sender_id: state.session.senderId,
+      nickname: 'member',
+      p256dh,
+      auth,
+      updated_at: new Date().toISOString(),
+    };
+    const res = await fetch(`${baseUrl}/rest/v1/push_subscriptions?on_conflict=endpoint`, {
+      method: 'POST',
+      headers: getSupabaseHeaders({
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates,return=minimal',
+      }),
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`保存推送订阅失败(${res.status}): ${errText}`);
+    }
+    return;
+  }
+
+  const errText = await rpcRes.text();
+  throw new Error(`保存推送订阅失败(${rpcRes.status}): ${errText}`);
 }
 
 async function enablePushNotifications() {
@@ -783,22 +846,31 @@ async function enablePushNotifications() {
   }
 }
 
-async function triggerCloudPush(msg) {
+async function triggerCloudPush(msg, attempt = 0) {
   if (!isCloudEnabled() || !state.cloud.vapidPublicKey) return;
   const baseUrl = state.cloud.url.replace(/\/+$/, '');
   const cloudRoomId = await getActiveCloudRoomId();
 
   try {
-    await fetch(`${baseUrl}/functions/v1/send-push`, {
+    const res = await fetch(`${baseUrl}/functions/v1/send-push`, {
       method: 'POST',
+      keepalive: true,
       headers: getSupabaseHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         roomId: cloudRoomId,
         senderId: msg.sender_id,
       }),
     });
-  } catch {
-    // 推送失败不影响消息本身发送
+    if (!res.ok) {
+      throw new Error(`send-push HTTP ${res.status}`);
+    }
+  } catch (err) {
+    console.warn(`锁屏推送触发失败 (attempt ${attempt + 1}):`, err);
+    if (attempt < 1) {
+      setTimeout(() => {
+        triggerCloudPush(msg, attempt + 1);
+      }, 1200);
+    }
   }
 }
 
@@ -1032,6 +1104,9 @@ function resolveMediaUrl(mediaRef, roomId) {
     if (sep === -1) return mediaRef;
     const mime = rest.slice(0, sep) || 'application/octet-stream';
     const rawUrl = rest.slice(sep + 1);
+    if (!isAllowedMediaUrl(rawUrl, { allowBlob: false, allowDataImage: false, allowDataAudio: false })) {
+      throw new Error('已拦截非白名单媒体地址');
+    }
     const key = await getRoomCryptoKey(roomId);
     if (!key) throw new Error('当前环境不支持媒体解密');
     const res = await fetch(rawUrl);
@@ -1443,8 +1518,10 @@ function renderMessages({ scrollToBottom = true } = {}) {
           .catch(() => {
             img.alt = '加密图片解密失败';
           });
+      } else if (isAllowedMediaUrl(msg.media_url, { allowBlob: true, allowDataImage: true })) {
+        img.src = msg.media_url.trim();
       } else {
-        img.src = msg.media_url;
+        img.alt = '已拦截非白名单图片链接';
       }
       img.addEventListener('click', () => {
         if (!img.src) return;
@@ -1522,6 +1599,11 @@ async function togglePlayVoice(msg) {
       showToast('加密语音解密失败，请检查暗号或网络');
       return;
     }
+  }
+
+  if (!isAllowedMediaUrl(playSrc, { allowBlob: true, allowDataImage: false, allowDataAudio: true })) {
+    showToast('已拦截非白名单语音地址');
+    return;
   }
 
   const audio = new Audio(playSrc);
@@ -1635,9 +1717,26 @@ async function pushMessageToSupabase(msg) {
   }
 }
 
+function updateSyncHealthUI(isHealthy) {
+  if (!els.syncBadge || !isCloudEnabled()) return;
+  if (isHealthy) {
+    els.syncBadge.textContent = '🔒 AES-256 已开启';
+    els.syncBadge.className = 'sync-badge cloud';
+  } else {
+    els.syncBadge.textContent = '同步波动，重试中…';
+    els.syncBadge.className = 'sync-badge local';
+  }
+}
+
 async function fetchCloudMessages({ full = false } = {}) {
   if (!isCloudEnabled() || !state.session) return;
+  if (state.isFetchingMessages && !full) return;
+
+  const seq = ++state.fetchSeq;
+  state.isFetchingMessages = true;
+
   const baseUrl = state.cloud.url.replace(/\/+$/, '');
+  const roomIdAtStart = state.session.roomId;
   const cloudRoomId = await getActiveCloudRoomId();
   const params = new URLSearchParams({
     room_id: `eq.${cloudRoomId}`,
@@ -1649,20 +1748,49 @@ async function fetchCloudMessages({ full = false } = {}) {
     const res = await fetch(`${baseUrl}/rest/v1/messages?${params.toString()}`, {
       headers: getSupabaseHeaders(),
     });
-    if (!res.ok) return;
+    if (seq !== state.fetchSeq || !state.session || state.session.roomId !== roomIdAtStart) {
+      return;
+    }
+    if (!res.ok) {
+      state.syncConsecutiveErrors += 1;
+      if (state.syncConsecutiveErrors >= 2) updateSyncHealthUI(false);
+      return;
+    }
     const rawRows = await res.json();
+    if (seq !== state.fetchSeq || !state.session || state.session.roomId !== roomIdAtStart) {
+      return;
+    }
+    if (state.syncConsecutiveErrors > 0) {
+      state.syncConsecutiveErrors = 0;
+      updateSyncHealthUI(true);
+    }
     if (Array.isArray(rawRows)) {
       // 倒序拉取最新 200 条，再反转为时间正序渲染，确保聊超 150 条后新消息永远可见
       const rows = rawRows.slice().reverse();
       const decryptedRows = await Promise.all(
-        rows.map((row) => decryptMessageObject(row, state.session.roomId))
+        rows.map((row) => decryptMessageObject(row, roomIdAtStart))
       );
+      if (seq !== state.fetchSeq || !state.session || state.session.roomId !== roomIdAtStart) {
+        return;
+      }
+
+      // 保留本地刚刚发出、仍在上传云端中的消息，避免被旧快照误覆盖消失
+      const cloudIdSet = new Set(decryptedRows.map((r) => r.id));
+      const pendingLocals = state.messages.filter(
+        (m) => state.pendingOutgoingIds.has(m.id) && !cloudIdSet.has(m.id)
+      );
+      const mergedRows = pendingLocals.length
+        ? decryptedRows.concat(pendingLocals).sort(
+            (a, b) => new Date(a.created_at) - new Date(b.created_at)
+          )
+        : decryptedRows;
+
       const prevMap = new Map(state.messages.map((m) => [m.id, m]));
       let hasNewMsg = false;
       let hasOtherNew = false;
-      let hasAnyDiff = decryptedRows.length !== state.messages.length;
+      let hasAnyDiff = mergedRows.length !== state.messages.length;
 
-      for (const r of decryptedRows) {
+      for (const r of mergedRows) {
         const old = prevMap.get(r.id);
         if (!old) {
           hasNewMsg = true;
@@ -1676,8 +1804,8 @@ async function fetchCloudMessages({ full = false } = {}) {
       }
 
       if (hasAnyDiff) {
-        state.messages = decryptedRows;
-        saveLocalMessages(state.session.roomId, state.messages);
+        state.messages = mergedRows;
+        saveLocalMessages(roomIdAtStart, state.messages);
         renderMessages({ scrollToBottom: hasNewMsg || full });
         if (hasOtherNew) playSoftChime();
         if (hasNewMsg) markRoomAsRead();
@@ -1687,7 +1815,13 @@ async function fetchCloudMessages({ full = false } = {}) {
       }
     }
   } catch (err) {
+    state.syncConsecutiveErrors += 1;
+    if (state.syncConsecutiveErrors >= 2) updateSyncHealthUI(false);
     console.warn('云端同步暂时波动:', err);
+  } finally {
+    if (seq === state.fetchSeq) {
+      state.isFetchingMessages = false;
+    }
   }
   fetchCloudReceipts();
   fetchPeerPresence();
@@ -1802,6 +1936,7 @@ async function sendMessage({ type, content = '', mediaUrl = '', duration = 0 }) 
   }
 
   if (isCloudEnabled()) {
+    state.pendingOutgoingIds.add(msg.id);
     try {
       await pushMessageToSupabase(msg);
       state.lastCloudSyncAt = msg.created_at;
@@ -1809,6 +1944,8 @@ async function sendMessage({ type, content = '', mediaUrl = '', duration = 0 }) 
     } catch (err) {
       console.error(err);
       showToast('云端发送失败，请检查 Supabase 配置与网络');
+    } finally {
+      state.pendingOutgoingIds.delete(msg.id);
     }
   }
 }
@@ -1948,8 +2085,8 @@ function renderStickerGrid() {
           img.src = objUrl;
         })
         .catch(() => {});
-    } else {
-      img.src = sticker.url;
+    } else if (isAllowedMediaUrl(sticker.url, { allowBlob: true, allowDataImage: true })) {
+      img.src = sticker.url.trim();
     }
     card.appendChild(img);
 
@@ -2197,20 +2334,23 @@ async function applyChatWallpaper(mediaRef, { cloudRoomId = '' } = {}) {
           .catch(() => {});
       }
     }
-    els.messageList.style.backgroundImage = `linear-gradient(rgba(250, 246, 241, 0.42), rgba(250, 246, 241, 0.42)), url("${displayUrl}")`;
+    if (!isAllowedMediaUrl(displayUrl, { allowBlob: true, allowDataImage: true })) {
+      throw new Error('已拦截非白名单背景地址');
+    }
+    els.messageList.style.backgroundImage = `linear-gradient(rgba(250, 246, 241, 0.42), rgba(250, 246, 241, 0.42)), url("${displayUrl.trim()}")`;
     els.messageList.classList.add('has-wallpaper');
     if (els.wallpaperStatusSub) els.wallpaperStatusSub.textContent = '双方已同步自定义背景';
   } catch {
-    // 解密失败保持默认背景
+    // 解密失败或非白名单地址保持默认背景
   }
 }
 
 function applyCachedRoomWallpaperInstant(cloudRoomId) {
   if (!els.messageList || !cloudRoomId) return;
   const cached = loadJSON(getRoomWallpaperCacheKey(cloudRoomId));
-  if (cached && cached.dataUrl) {
+  if (cached && cached.dataUrl && isAllowedMediaUrl(cached.dataUrl, { allowBlob: false, allowDataImage: true })) {
     state.currentWallpaperRef = cached.ref || '';
-    els.messageList.style.backgroundImage = `linear-gradient(rgba(250, 246, 241, 0.42), rgba(250, 246, 241, 0.42)), url("${cached.dataUrl}")`;
+    els.messageList.style.backgroundImage = `linear-gradient(rgba(250, 246, 241, 0.42), rgba(250, 246, 241, 0.42)), url("${cached.dataUrl.trim()}")`;
     els.messageList.classList.add('has-wallpaper');
     if (els.wallpaperStatusSub) els.wallpaperStatusSub.textContent = '双方已同步自定义背景';
   } else {

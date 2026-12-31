@@ -1,4 +1,4 @@
-const CACHE_NAME = 'whisper-chat-v46.1.2';
+const CACHE_NAME = 'whisper-chat-v46.1.3';
 const MEDIA_CACHE_NAME = 'whisper-chat-media-v1';
 const ASSETS = [
   './',
@@ -79,7 +79,13 @@ self.addEventListener('push', (event) => {
   if (event.data) {
     try {
       const parsed = event.data.json();
-      payload = { ...payload, ...parsed };
+      payload = {
+        ...payload,
+        ...parsed,
+        body: parsed && typeof parsed.body === 'string' && parsed.body.trim()
+          ? parsed.body
+          : payload.body,
+      };
     } catch {
       payload.body = event.data.text() || payload.body;
     }
