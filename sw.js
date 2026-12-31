@@ -1,4 +1,4 @@
-const CACHE_NAME = 'whisper-chat-v46.1.3';
+const CACHE_NAME = 'whisper-chat-v47.0.0';
 const MEDIA_CACHE_NAME = 'whisper-chat-media-v1';
 const ASSETS = [
   './',

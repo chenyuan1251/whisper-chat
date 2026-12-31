@@ -7,6 +7,7 @@ const DEFAULT_CLOUD_CONFIG = {
 const STORAGE_KEYS = {
   SESSION: 'whisper_chat_session_v1',
   ACCOUNT_AUTH: 'whisper_chat_account_auth_v1',
+  AUTH_SESSION: 'whisper_chat_auth_session_v1',
   KNOWN_ROOMS: 'whisper_chat_known_rooms_v1',
   LAST_PROFILE: 'whisper_chat_last_profile_v1',
   ROOM_MEMBERSHIP: 'whisper_chat_room_membership_v1',
@@ -28,6 +29,7 @@ const BUILTIN_EMOJIS = [
 
 const state = {
   account: null, // { senderId, email, nickname, avatar } 已登录邮箱账号
+  authSession: null, // { access_token, refresh_token, expires_at, user_id, email } Supabase Auth 会话
   session: null, // { senderId, email, nickname, avatar, roomId, cloudRoomId } 当前正在聊天的房间
   activeHomeTab: 'rooms', // 'rooms' | 'mine'
   knownRooms: [], // [{ cloudRoomId, titleIndex, unreadCount, lastMsgAt }]
@@ -278,6 +280,7 @@ function cropAvatarImage(file, size = 480, quality = 0.85) {
 async function processAvatarUpload(file) {
   const blob = await cropAvatarImage(file);
   if (isCloudEnabled()) {
+    await ensureFreshAuthToken();
     const baseUrl = state.cloud.url.replace(/\/+$/, '');
     const path = `avatars/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.jpg`;
     const res = await fetch(`${baseUrl}/storage/v1/object/chat-media/${path}`, {
@@ -734,13 +737,13 @@ async function refreshPushStatusUI() {
 
 async function savePushSubscriptionToSupabase(subscription) {
   if (!isCloudEnabled() || !state.session) return;
+  await ensureFreshAuthToken();
   const baseUrl = state.cloud.url.replace(/\/+$/, '');
   const cloudRoomId = await getActiveCloudRoomId();
   const json = subscription.toJSON();
   const p256dh = json.keys && json.keys.p256dh ? json.keys.p256dh : '';
   const auth = json.keys && json.keys.auth ? json.keys.auth : '';
 
-  // 优先走 SECURITY DEFINER RPC（配合收紧 push_subscriptions 匿名读写权限）
   const rpcRes = await fetch(`${baseUrl}/rest/v1/rpc/upsert_push_subscription`, {
     method: 'POST',
     headers: getSupabaseHeaders({ 'Content-Type': 'application/json' }),
@@ -754,32 +757,6 @@ async function savePushSubscriptionToSupabase(subscription) {
   });
 
   if (rpcRes.ok) {
-    return;
-  }
-
-  // 若云端尚未执行加固 SQL（RPC 不存在返回 404），平滑回退旧接口保证不断档
-  if (rpcRes.status === 404) {
-    const payload = {
-      endpoint: json.endpoint,
-      room_id: cloudRoomId,
-      sender_id: state.session.senderId,
-      nickname: 'member',
-      p256dh,
-      auth,
-      updated_at: new Date().toISOString(),
-    };
-    const res = await fetch(`${baseUrl}/rest/v1/push_subscriptions?on_conflict=endpoint`, {
-      method: 'POST',
-      headers: getSupabaseHeaders({
-        'Content-Type': 'application/json',
-        Prefer: 'resolution=merge-duplicates,return=minimal',
-      }),
-      body: JSON.stringify(payload),
-    });
-    if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(`保存推送订阅失败(${res.status}): ${errText}`);
-    }
     return;
   }
 
@@ -848,6 +825,7 @@ async function enablePushNotifications() {
 
 async function triggerCloudPush(msg, attempt = 0) {
   if (!isCloudEnabled() || !state.cloud.vapidPublicKey) return;
+  await ensureFreshAuthToken();
   const baseUrl = state.cloud.url.replace(/\/+$/, '');
   const cloudRoomId = await getActiveCloudRoomId();
 
@@ -858,7 +836,6 @@ async function triggerCloudPush(msg, attempt = 0) {
       headers: getSupabaseHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         roomId: cloudRoomId,
-        senderId: msg.sender_id,
       }),
     });
     if (!res.ok) {
@@ -915,13 +892,148 @@ async function hashPasswordForEmail(email, password) {
     .join('');
 }
 
+let authRefreshPromise = null;
+
+function getSavedAuthSession() {
+  const s = loadJSON(STORAGE_KEYS.AUTH_SESSION);
+  return s && s.access_token && s.refresh_token ? s : null;
+}
+
+function saveAuthSession(data) {
+  if (!data || !data.access_token || !data.refresh_token) return null;
+  const expiresAt = data.expires_at
+    ? (data.expires_at > 1e12 ? data.expires_at : data.expires_at * 1000)
+    : Date.now() + Number(data.expires_in || 3600) * 1000;
+  const normalized = {
+    access_token: data.access_token,
+    refresh_token: data.refresh_token,
+    expires_at: expiresAt,
+    user_id: (data.user && data.user.id) || data.user_id || '',
+    email: ((data.user && data.user.email) || data.email || '').trim().toLowerCase(),
+  };
+  state.authSession = normalized;
+  saveJSON(STORAGE_KEYS.AUTH_SESSION, normalized);
+  return normalized;
+}
+
+function clearAuthSession() {
+  state.authSession = null;
+  localStorage.removeItem(STORAGE_KEYS.AUTH_SESSION);
+}
+
+function promptReloginForAuth(reasonMsg = '登录态已过期，请用原邮箱和密码重新登录一次') {
+  const savedAcc = state.account || getSavedAccountAuth();
+  clearIdleLockTimer();
+  stopSyncLoops();
+  stopHomePoll();
+  clearAuthSession();
+  state.session = null;
+  state.messages = [];
+  localStorage.removeItem(STORAGE_KEYS.SESSION);
+  if (els.homeView) els.homeView.classList.add('hidden');
+  els.chatView.classList.add('hidden');
+  els.authView.classList.remove('hidden');
+  setAuthMode('login');
+  if (savedAcc && savedAcc.email && els.emailInput && !els.emailInput.value) {
+    els.emailInput.value = savedAcc.email;
+  }
+  showToast(reasonMsg, 4200);
+}
+
+async function ensureFreshAuthToken({ force = false } = {}) {
+  if (!isCloudEnabled()) return '';
+  const current = state.authSession || getSavedAuthSession();
+  if (!current) return '';
+  state.authSession = current;
+
+  if (!force && current.expires_at && current.expires_at - Date.now() > 120000) {
+    return current.access_token;
+  }
+
+  if (authRefreshPromise) {
+    return authRefreshPromise;
+  }
+
+  authRefreshPromise = (async () => {
+    try {
+      const baseUrl = state.cloud.url.replace(/\/+$/, '');
+      const res = await fetch(`${baseUrl}/auth/v1/token?grant_type=refresh_token`, {
+        method: 'POST',
+        headers: {
+          apikey: state.cloud.key,
+          Authorization: `Bearer ${state.cloud.key}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ refresh_token: current.refresh_token }),
+      });
+      if (!res.ok) {
+        if (res.status === 400 || res.status === 401) {
+          promptReloginForAuth('登录状态已过期，请重新登录');
+        }
+        return '';
+      }
+      const data = await res.json();
+      const saved = saveAuthSession(data);
+      return saved ? saved.access_token : '';
+    } catch {
+      return current.access_token || '';
+    } finally {
+      authRefreshPromise = null;
+    }
+  })();
+
+  return authRefreshPromise;
+}
+
+async function supabaseSignInWithPassword(email, password) {
+  const baseUrl = state.cloud.url.replace(/\/+$/, '');
+  const res = await fetch(`${baseUrl}/auth/v1/token?grant_type=password`, {
+    method: 'POST',
+    headers: {
+      apikey: state.cloud.key,
+      Authorization: `Bearer ${state.cloud.key}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ email, password }),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
+}
+
+async function supabaseSignUpWithPassword(email, password) {
+  const baseUrl = state.cloud.url.replace(/\/+$/, '');
+  const res = await fetch(`${baseUrl}/auth/v1/signup`, {
+    method: 'POST',
+    headers: {
+      apikey: state.cloud.key,
+      Authorization: `Bearer ${state.cloud.key}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ email, password }),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
+}
+
 async function callAccountRpc(fnName, body) {
+  await ensureFreshAuthToken();
   const baseUrl = state.cloud.url.replace(/\/+$/, '');
   const res = await fetch(`${baseUrl}/rest/v1/rpc/${fnName}`, {
     method: 'POST',
     headers: getSupabaseHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify(body),
+    body: JSON.stringify(body || {}),
   });
+  if (res.status === 401) {
+    const refreshed = await ensureFreshAuthToken({ force: true });
+    if (refreshed) {
+      const retryRes = await fetch(`${baseUrl}/rest/v1/rpc/${fnName}`, {
+        method: 'POST',
+        headers: getSupabaseHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(body || {}),
+      });
+      if (retryRes.ok) return retryRes.json();
+    }
+  }
   if (!res.ok) {
     throw new Error(`账号服务请求失败(${res.status})`);
   }
@@ -1634,14 +1746,17 @@ async function togglePlayVoice(msg) {
 
 // ==================== Supabase 云端同步 ====================
 function getSupabaseHeaders(extra = {}) {
+  const auth = state.authSession || getSavedAuthSession();
+  const bearer = (auth && auth.access_token) || state.cloud.key;
   return {
     apikey: state.cloud.key,
-    Authorization: `Bearer ${state.cloud.key}`,
+    Authorization: `Bearer ${bearer}`,
     ...extra,
   };
 }
 
 async function uploadMediaToSupabase(blob, ext, { encrypt = true } = {}) {
+  await ensureFreshAuthToken();
   const baseUrl = state.cloud.url.replace(/\/+$/, '');
   let uploadBlob = blob;
   let uploadExt = ext;
@@ -1682,6 +1797,7 @@ async function uploadMediaToSupabase(blob, ext, { encrypt = true } = {}) {
 }
 
 async function pushMessageToSupabase(msg) {
+  await ensureFreshAuthToken();
   const baseUrl = state.cloud.url.replace(/\/+$/, '');
   const cloudRoomId = await getActiveCloudRoomId();
   const payload = { ...msg, room_id: cloudRoomId };
@@ -1735,6 +1851,7 @@ async function fetchCloudMessages({ full = false } = {}) {
   const seq = ++state.fetchSeq;
   state.isFetchingMessages = true;
 
+  await ensureFreshAuthToken();
   const baseUrl = state.cloud.url.replace(/\/+$/, '');
   const roomIdAtStart = state.session.roomId;
   const cloudRoomId = await getActiveCloudRoomId();
@@ -2266,6 +2383,7 @@ function setVoiceMode(enabled) {
 // ==================== 页面切换与初始化 ====================
 async function verifyAndJoinCloudRoom(cloudRoomId, memberId) {
   if (!isCloudEnabled()) return { allowed: true };
+  await ensureFreshAuthToken();
   const baseUrl = state.cloud.url.replace(/\/+$/, '');
   try {
     const res = await fetch(`${baseUrl}/rest/v1/rpc/join_private_room`, {
@@ -2276,11 +2394,15 @@ async function verifyAndJoinCloudRoom(cloudRoomId, memberId) {
         p_member_id: memberId,
       }),
     });
-    if (!res.ok) return { allowed: true };
+    if (res.status === 401) {
+      promptReloginForAuth('登录状态已过期，请重新登录');
+      return { allowed: false, authExpired: true };
+    }
+    if (!res.ok) return { allowed: false };
     const data = await res.json();
-    return data && typeof data.allowed === 'boolean' ? data : { allowed: true };
+    return data && typeof data.allowed === 'boolean' ? data : { allowed: false };
   } catch {
-    return { allowed: true };
+    return { allowed: false };
   }
 }
 
@@ -2611,6 +2733,8 @@ async function refreshKnownRoomsUnread({ forceRender = false } = {}) {
 
   const acc = state.account || getSavedAccountAuth();
   if (!isCloudEnabled() || !acc || !state.knownRooms.length) return;
+  await ensureFreshAuthToken();
+  if (!state.authSession) return;
 
   const baseUrl = state.cloud.url.replace(/\/+$/, '');
   const updated = await Promise.all(
@@ -2770,7 +2894,9 @@ async function openRoomByPasscode(rawRoomId, expectedCloudRoomId = null) {
   if (isCloudEnabled()) {
     const joinCheck = await verifyAndJoinCloudRoom(cloudRoomId, acc.senderId);
     if (!joinCheck.allowed) {
-      showToast('该小窝已满员（仅限 2 人进入）🔒', 3500);
+      if (!joinCheck.authExpired) {
+        showToast('该小窝已满员（仅限 2 人进入）🔒', 3500);
+      }
       return false;
     }
     try {
@@ -2893,6 +3019,15 @@ function logoutEmailAccount() {
   clearIdleLockTimer();
   stopSyncLoops();
   stopHomePoll();
+  if (isCloudEnabled() && state.authSession && state.authSession.access_token) {
+    const baseUrl = state.cloud.url.replace(/\/+$/, '');
+    fetch(`${baseUrl}/auth/v1/logout`, {
+      method: 'POST',
+      headers: getSupabaseHeaders(),
+      keepalive: true,
+    }).catch(() => {});
+  }
+  clearAuthSession();
   state.session = null;
   state.account = null;
   state.messages = [];
@@ -3090,39 +3225,73 @@ function bindEvents() {
     if (isCloudEnabled()) {
       try {
         if (els.authSubmitBtn) els.authSubmitBtn.disabled = true;
-        showToast(authMode === 'register' ? '正在注册账号...' : '正在验证密码...');
-        const emailHash = await hashEmail(email);
-        const passwordHash = await hashPasswordForEmail(email, passcode);
-        const rpcName = authMode === 'register' ? 'register_email_account' : 'login_email_account';
-        const result = await callAccountRpc(rpcName, {
-          p_email_hash: emailHash,
-          p_password_hash: passwordHash,
-          p_room_id: `__acct_${emailHash.slice(0, 16)}`,
-        });
-        if (!result || !result.ok) {
-          showToast((result && result.message) || '登录失败，请检查邮箱和密码', 3200);
-          return;
-        }
-        senderId = result.member_id;
+        showToast(authMode === 'register' ? '正在注册安全账号...' : '正在安全登录...');
+        const baseUrl = state.cloud.url.replace(/\/+$/, '');
 
         if (authMode === 'register') {
-          callAccountRpc('update_account_profile', {
-            p_member_id: senderId,
-            p_nickname: finalNickname,
-            p_avatar_url: finalAvatar,
-          }).catch(() => {});
-        } else {
-          try {
-            const prof = await callAccountRpc('get_account_profile', { p_member_id: senderId });
-            if (prof && prof.ok) {
-              if (prof.avatar_url) finalAvatar = prof.avatar_url;
-              if (prof.nickname && !prof.nickname.startsWith(E2EE_PREFIX)) {
-                finalNickname = prof.nickname;
-              }
+          const signUpRes = await supabaseSignUpWithPassword(email, passcode);
+          if (!signUpRes.ok) {
+            const msg = signUpRes.data.msg || signUpRes.data.error_description || signUpRes.data.message || '';
+            if (/already registered|user already/i.test(msg)) {
+              showToast('该邮箱已注册，请切到「登录账号」直接登录', 3500);
+            } else if (/signups not allowed|disabled/i.test(msg)) {
+              showToast('当前小窝已关闭新用户注册 🔒', 3500);
+            } else {
+              showToast(msg || '注册失败，请稍后重试', 3500);
             }
-          } catch {
-            // ignore
+            return;
           }
+          if (!signUpRes.data.access_token) {
+            showToast('验证邮件已发送，请去邮箱点击确认链接后再登录 ✓', 4500);
+            setAuthMode('login');
+            return;
+          }
+          saveAuthSession(signUpRes.data);
+        } else {
+          let signInRes = await supabaseSignInWithPassword(email, passcode);
+          if (!signInRes.ok) {
+            // 若为 v46 老账号首次登录，自动调用 auth-migrate 无感升级至 Supabase Auth
+            const migRes = await fetch(`${baseUrl}/functions/v1/auth-migrate`, {
+              method: 'POST',
+              headers: {
+                apikey: state.cloud.key,
+                Authorization: `Bearer ${state.cloud.key}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ email, password: passcode }),
+            });
+            const migData = await migRes.json().catch(() => ({}));
+            if (migRes.ok && migData.ok && migData.migrated) {
+              signInRes = await supabaseSignInWithPassword(email, passcode);
+            } else if (migData && migData.message) {
+              showToast(migData.message, 3200);
+              return;
+            }
+          }
+          if (!signInRes.ok || !signInRes.data.access_token) {
+            const msg = signInRes.data.error_description || signInRes.data.msg || '';
+            if (/email not confirmed/i.test(msg)) {
+              showToast('邮箱尚未完成验证，请先去邮箱点击确认链接', 3800);
+            } else {
+              showToast('邮箱或密码错误，请重新输入', 3200);
+            }
+            return;
+          }
+          saveAuthSession(signInRes.data);
+        }
+
+        const synced = await callAccountRpc('sync_auth_account', {
+          p_nickname: authMode === 'register' ? finalNickname : null,
+          p_avatar_url: authMode === 'register' ? finalAvatar : null,
+        });
+        if (!synced || !synced.ok || !synced.member_id) {
+          showToast((synced && synced.message) || '同步账号资料失败，请重试', 3200);
+          return;
+        }
+        senderId = synced.member_id;
+        if (synced.avatar_url) finalAvatar = synced.avatar_url;
+        if (synced.nickname && !synced.nickname.startsWith(E2EE_PREFIX)) {
+          finalNickname = synced.nickname;
         }
       } catch (err) {
         console.error(err);
@@ -3175,13 +3344,16 @@ function bindEvents() {
         showToast('正在发送找回邮件...');
         const baseUrl = state.cloud.url.replace(/\/+$/, '');
         const redirectUrl = `${window.location.origin}${window.location.pathname}`;
-        const res = await fetch(`${baseUrl}/auth/v1/otp`, {
+        const res = await fetch(`${baseUrl}/auth/v1/recover`, {
           method: 'POST',
-          headers: getSupabaseHeaders({ 'Content-Type': 'application/json' }),
+          headers: {
+            apikey: state.cloud.key,
+            Authorization: `Bearer ${state.cloud.key}`,
+            'Content-Type': 'application/json',
+          },
           body: JSON.stringify({
             email,
-            create_user: true,
-            email_redirect_to: redirectUrl,
+            redirect_to: redirectUrl,
           }),
         });
         if (!res.ok) {
@@ -3217,20 +3389,19 @@ function bindEvents() {
       try {
         els.confirmResetPwdBtn.disabled = true;
         showToast('正在重置密码...');
-        const newHash = await hashPasswordForEmail(pendingResetAuth.email, newPwd);
         const baseUrl = state.cloud.url.replace(/\/+$/, '');
-        const res = await fetch(`${baseUrl}/rest/v1/rpc/reset_email_password_with_auth`, {
-          method: 'POST',
+        const res = await fetch(`${baseUrl}/auth/v1/user`, {
+          method: 'PUT',
           headers: {
             apikey: state.cloud.key,
             Authorization: `Bearer ${pendingResetAuth.accessToken}`,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({ p_new_password_hash: newHash }),
+          body: JSON.stringify({ password: newPwd }),
         });
         const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data.ok) {
-          showToast(data.message || '重置失败，请确认该邮箱已注册', 3500);
+        if (!res.ok) {
+          showToast(data.msg || data.message || '重置失败，请重新发送找回邮件', 3500);
           return;
         }
         if (els.emailInput) els.emailInput.value = pendingResetAuth.email;
@@ -3516,15 +3687,21 @@ function bindEvents() {
       }
       try {
         showToast('正在修改密码...');
-        const oldHash = await hashPasswordForEmail(acc.email, oldPwd);
-        const newHash = await hashPasswordForEmail(acc.email, newPwd);
-        const result = await callAccountRpc('change_email_password', {
-          p_member_id: acc.senderId,
-          p_old_password_hash: oldHash,
-          p_new_password_hash: newHash,
+        const verifyRes = await supabaseSignInWithPassword(acc.email, oldPwd);
+        if (!verifyRes.ok || !verifyRes.data.access_token) {
+          showToast('原密码不正确');
+          return;
+        }
+        saveAuthSession(verifyRes.data);
+        const baseUrl = state.cloud.url.replace(/\/+$/, '');
+        const updateRes = await fetch(`${baseUrl}/auth/v1/user`, {
+          method: 'PUT',
+          headers: getSupabaseHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ password: newPwd }),
         });
-        if (!result || !result.ok) {
-          showToast((result && result.message) || '原密码不正确');
+        if (!updateRes.ok) {
+          const errData = await updateRes.json().catch(() => ({}));
+          showToast(errData.msg || errData.message || '修改密码失败，请重试');
           return;
         }
         if (els.oldPwdInput) els.oldPwdInput.value = '';
@@ -3618,6 +3795,7 @@ function init() {
   state.stickers = loadJSON(STORAGE_KEYS.STICKERS) || [];
   const savedSession = loadJSON(STORAGE_KEYS.SESSION);
   const savedAccount = getSavedAccountAuth();
+  state.authSession = getSavedAuthSession();
   state.knownRooms = loadKnownRooms();
 
   renderEmojiGrid();
@@ -3626,7 +3804,15 @@ function init() {
   bindEvents();
   refreshPushStatusUI();
 
-  if (savedSession) {
+  if (isCloudEnabled() && (savedSession || savedAccount) && !state.authSession) {
+    // 从 v46 升级到 v47：保留本地邮箱与房间列表，引导用原邮箱密码登录一次即自动完成 Supabase Auth 升级
+    const prevEmail = (savedSession && savedSession.email) || (savedAccount && savedAccount.email) || '';
+    state.session = null;
+    localStorage.removeItem(STORAGE_KEYS.SESSION);
+    setAuthMode('login');
+    if (prevEmail && els.emailInput) els.emailInput.value = prevEmail;
+    showToast('安全已升级至 v47，请用原邮箱和密码登录一次（记录完整保留）', 4500);
+  } else if (savedSession) {
     state.session = savedSession;
     state.account = {
       senderId: savedSession.senderId,
@@ -3636,9 +3822,11 @@ function init() {
     };
     saveAccountAuth(state.account);
     if (savedSession.cloudRoomId) rememberKnownRoom(savedSession.cloudRoomId);
+    if (isCloudEnabled()) ensureFreshAuthToken();
     enterChatView();
   } else if (savedAccount) {
     state.account = savedAccount;
+    if (isCloudEnabled()) ensureFreshAuthToken();
     enterHomeView('rooms');
   } else {
     setAuthMode('login');
